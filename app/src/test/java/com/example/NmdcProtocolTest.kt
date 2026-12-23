@@ -153,7 +153,9 @@ class NmdcProtocolTest {
 
         val xml = com.example.data.local.ShareCatalog.buildFilesXml(entries)
         assertTrue(xml.contains("<FileListing"))
-        assertTrue(xml.contains("TestArchive"))
+        assertTrue(xml.contains("<Directory Name=\"TestArchive\">"))
+        assertTrue(xml.contains("\t\t<Directory Name=\"Video\">"))
+        assertTrue(xml.contains("\t\t\t<File Name=\"Video_item_0001.mkv\""))
 
         val bz2 = com.example.data.local.ShareCatalog.compressBzip2(xml.toByteArray(Charsets.UTF_8))
         assertTrue(bz2.size > 4)
@@ -184,5 +186,43 @@ class NmdcProtocolTest {
         val rcm = AdcProtocol.parseLine("DRCM AAAA BBBB ADC/1.0 TOK7") as? AdcProtocol.AdcEvent.RevConnectToMe
         assertNotNull(rcm)
         assertEquals("TOK7", rcm!!.token)
+    }
+
+    @Test
+    fun bbCodeParser_handlesFormattingColorsUrlsAndUnclosedTags() {
+        val raw = com.example.util.BbCodeParser.parseToRawSpans(
+            input = "[b][color=#FFC800]Админ[/color][/b] [i]тест[/i] [url=dchub://hub.kz:411]Хаб[/url] [b]незакрыто",
+            linkColor = androidx.compose.ui.graphics.Color.Yellow
+        )
+        val text = raw.annotated.text
+        assertEquals("Админ тест Хаб незакрыто", text)
+        assertTrue(raw.annotated.spanStyles.any { it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.Bold })
+        assertTrue(raw.annotated.spanStyles.any { it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic })
+        assertTrue(raw.annotated.spanStyles.any { it.item.color == androidx.compose.ui.graphics.Color(0xFFFFC800L) })
+        assertEquals(1, raw.links.size)
+        assertEquals("dchub://hub.kz:411", raw.links.first().url)
+    }
+
+    @Test
+    fun debugLog_capturesLevelsAndExportsReport() {
+        com.example.util.AppDebugLog.clear()
+        com.example.util.AppDebugLog.isDebugEnabled = false
+        com.example.util.AppDebugLog.info("Test", "ignored info")
+        com.example.util.AppDebugLog.warn("Test", "visible warning")
+        com.example.util.AppDebugLog.error("Test", "visible error")
+        val entries = com.example.util.AppDebugLog.entries.value
+        assertEquals(2, entries.size)
+        assertTrue(com.example.util.AppDebugLog.exportText().contains("visible error"))
+        com.example.util.AppDebugLog.clear()
+    }
+
+    @Test
+    fun updateChecker_normalizesSlugsAndComparesVersions() {
+        assertEquals("Rafa/BeeDC", com.example.util.UpdateChecker.normalizeRepoSlug("https://github.com/Rafa/BeeDC.git"))
+        assertEquals("Rafa/BeeDC", com.example.util.UpdateChecker.normalizeRepoSlug("Rafa/BeeDC"))
+        assertNull(com.example.util.UpdateChecker.normalizeRepoSlug("not valid/repo/extra"))
+        assertTrue(com.example.util.UpdateChecker.isVersionNewer("1.0", "v1.1.0"))
+        assertTrue(com.example.util.UpdateChecker.isVersionNewer("1.0", "2.0"))
+        assertTrue(!com.example.util.UpdateChecker.isVersionNewer("1.2.0", "v1.2"))
     }
 }

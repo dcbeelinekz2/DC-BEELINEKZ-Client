@@ -9,11 +9,17 @@ import com.example.data.local.ClientPreferences
 import com.example.data.local.ClientSettings
 import com.example.data.local.FakeShareConfig
 import com.example.data.local.FavoriteHubEntity
+import com.example.data.local.FileListFile
+import com.example.data.local.FileListParser
 import com.example.data.local.HubImportExport
 import com.example.data.local.HubRepository
+import com.example.data.local.ParsedFileList
 import com.example.data.local.ShareCatalog
 import com.example.data.local.ShareCatalogSnapshot
 import com.example.data.local.ShareIndexer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import com.example.protocol.ChatMessage
 import com.example.protocol.ConnectionMode
 import com.example.protocol.HubConnectConfig
@@ -31,7 +37,13 @@ import com.example.protocol.SearchResult
 import com.example.protocol.TransferItem
 import com.example.protocol.TransferManager
 import com.example.service.BeeDcService
+import com.example.BuildConfig
 import com.example.ui.theme.ThemeMode
+import com.example.util.AppDebugLog
+import com.example.util.BeeSoundEffects
+import com.example.util.DebugLogEntry
+import com.example.util.UpdateCheckResult
+import com.example.util.UpdateChecker
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -96,6 +108,7 @@ class BeeDcViewModel(
     val lastSearchQuery: StateFlow<String> = sessionManager.lastSearchQuery
     val unreadPmPeers: StateFlow<Set<String>> = sessionManager.unreadPmPeers
     val transfers: StateFlow<List<TransferItem>> = transferManager.items
+    val debugLogs: StateFlow<List<DebugLogEntry>> = AppDebugLog.entries
 
     private val _selectedCity = MutableStateFlow("Все")
     val selectedCity: StateFlow<String> = _selectedCity.asStateFlow()
@@ -132,6 +145,18 @@ class BeeDcViewModel(
 
     private val _isIndexingShare = MutableStateFlow(false)
     val isIndexingShare: StateFlow<Boolean> = _isIndexingShare.asStateFlow()
+
+    private val _openedFileList = MutableStateFlow<ParsedFileList?>(null)
+    val openedFileList: StateFlow<ParsedFileList?> = _openedFileList.asStateFlow()
+
+    private val _isLoadingFileList = MutableStateFlow(false)
+    val isLoadingFileList: StateFlow<Boolean> = _isLoadingFileList.asStateFlow()
+
+    private val _fileListError = MutableStateFlow<String?>(null)
+    val fileListError: StateFlow<String?> = _fileListError.asStateFlow()
+
+    private val _updateCheckResult = MutableStateFlow<UpdateCheckResult>(UpdateCheckResult.Idle)
+    val updateCheckResult: StateFlow<UpdateCheckResult> = _updateCheckResult.asStateFlow()
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 12)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
@@ -306,10 +331,50 @@ class BeeDcViewModel(
     fun exportHubsJson(): String = HubImportExport.exportToJson(favoriteHubs.value)
     fun exportHubsXml(): String = HubImportExport.exportToFavoritesXml(favoriteHubs.value)
 
-    fun sendChatMessage(text: String) {
+    fun sendChatMessage(text: String): String? {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return null
+        when {
+            trimmed.equals("/clear", ignoreCase = true) -> {
+                if (_activeChatTab.value == ChatTab.RAW) clearRawLog() else clearChat()
+                emitToast("Лог очищен")
+                return null
+            }
+            trimmed.equals("/reconnect", ignoreCase = true) -> {
+                reconnect()
+                emitToast("Переподключение к хабу…")
+                return null
+            }
+            trimmed.equals("/help", ignoreCase = true) -> {
+                emitToast("Команды: /me, /search <запрос>, /share, /clear, /reconnect, /raw <команда>")
+                return null
+            }
+            trimmed.startsWith("/search ", ignoreCase = true) -> {
+                val query = trimmed.removeRange(0, 8).trim()
+                if (query.isNotEmpty()) {
+                    runSearch(customQuery = query)
+                    return "open_search"
+                }
+                emitToast("Укажите запрос после /search")
+                return null
+            }
+            trimmed.equals("/share", ignoreCase = true) -> {
+                val snap = shareCatalog.snapshot.value
+                val realBytes = snap.realFiles.sumOf { it.sizeBytes }
+                val totalBytes = effectiveShareBytes(settings.value)
+                val info = "Шара: ${NmdcFormatters.formatBytes(totalBytes)} " +
+                    "(файлов: ${snap.effectiveFileCount}, реал.: ${NmdcFormatters.formatBytes(realBytes)})"
+                if (connectionState.value is HubConnectionState.Connected && _activeChatTab.value == ChatTab.PUBLIC) {
+                    sessionManager.sendPublicMessage("/me делится: $info")
+                } else {
+                    emitToast(info)
+                }
+                return null
+            }
+        }
         if (connectionState.value !is HubConnectionState.Connected) {
             emitToast("Сначала подключитесь к хабу")
-            return
+            return null
         }
         when (_activeChatTab.value) {
             ChatTab.PUBLIC -> sessionManager.sendPublicMessage(text)
@@ -320,6 +385,7 @@ class BeeDcViewModel(
             }
             ChatTab.RAW -> sessionManager.sendPublicMessage("/raw $text")
         }
+        return null
     }
 
     fun clearChat() = sessionManager.clearChat()
@@ -387,6 +453,86 @@ class BeeDcViewModel(
         transferManager.enqueueFileList(hubKey, peerNick)
         sessionManager.requestRevConnect(peerNick)
         emitToast("Запрошен файл-лист у $peerNick")
+    }
+
+    fun enqueueFileListEntry(peerNick: String, hubKey: String?, file: FileListFile) {
+        val targetHub = hubKey ?: sessionManager.currentSessionKey()
+        if (targetHub == null) {
+            emitToast("Нет активной сессии хаба для загрузки")
+            return
+        }
+        transferManager.enqueueFile(
+            hubKey = targetHub,
+            peerNick = peerNick,
+            fileName = file.name,
+            remotePath = file.fullPath,
+            tth = file.tth.ifBlank { null },
+            totalBytes = file.sizeBytes
+        )
+        sessionManager.requestRevConnect(peerNick)
+        emitToast("Добавлено в очередь: ${file.name}")
+    }
+
+    fun openRemoteFileList(transfer: TransferItem) {
+        val path = transfer.localPath
+        if (path.isNullOrBlank()) {
+            emitToast("Файл-лист ещё не сохранён")
+            return
+        }
+        viewModelScope.launch {
+            _isLoadingFileList.value = true
+            _fileListError.value = null
+            _openedFileList.value = null
+            try {
+                val parsed = withContext(Dispatchers.IO) {
+                    FileListParser.parseFile(
+                        file = File(path),
+                        title = transfer.peerNick.ifBlank { transfer.fileName },
+                        peerNick = transfer.peerNick,
+                        hubKey = transfer.hubKey,
+                        isLocalOwnShare = false
+                    )
+                }
+                _openedFileList.value = parsed
+                BeeSoundEffects.playShareOpened()
+            } catch (e: Exception) {
+                AppDebugLog.error("FileList", "Ошибка чтения файл-листа ${transfer.fileName}: ${e.message}", e)
+                _fileListError.value = e.message ?: "Ошибка чтения files.xml.bz2"
+            } finally {
+                _isLoadingFileList.value = false
+            }
+        }
+    }
+
+    fun openOwnFileList() {
+        viewModelScope.launch {
+            _isLoadingFileList.value = true
+            _fileListError.value = null
+            _openedFileList.value = null
+            try {
+                val target = if (shareCatalog.fileListBz2File.exists() && shareCatalog.fileListBz2File.length() > 0L) {
+                    shareCatalog.fileListBz2File
+                } else {
+                    shareCatalog.fileListXmlFile
+                }
+                val parsed = withContext(Dispatchers.IO) {
+                    FileListParser.parseFile(
+                        file = target,
+                        title = "Моя шара (${settings.value.nick})",
+                        peerNick = settings.value.nick,
+                        hubKey = null,
+                        isLocalOwnShare = true
+                    )
+                }
+                _openedFileList.value = parsed
+                BeeSoundEffects.playShareOpened()
+            } catch (e: Exception) {
+                AppDebugLog.error("FileList", "Ошибка чтения собственного списка: ${e.message}", e)
+                _fileListError.value = e.message ?: "Список файлов ещё не сформирован"
+            } finally {
+                _isLoadingFileList.value = false
+            }
+        }
     }
 
     fun cancelTransfer(id: Long) = transferManager.cancel(id)
@@ -539,6 +685,53 @@ class BeeDcViewModel(
 
     fun updateAllowSelfSignedTls(enabled: Boolean) {
         viewModelScope.launch { clientPreferences.update { it.copy(allowSelfSignedTls = enabled) } }
+    }
+
+    fun updateSoundEffects(enabled: Boolean) {
+        BeeSoundEffects.enabled = enabled
+        viewModelScope.launch { clientPreferences.update { it.copy(soundEffectsEnabled = enabled) } }
+        if (enabled) BeeSoundEffects.playShareOpened()
+    }
+
+    fun testSoundEffects() {
+        val prev = BeeSoundEffects.enabled
+        BeeSoundEffects.enabled = true
+        BeeSoundEffects.playHubConnected()
+        BeeSoundEffects.enabled = prev
+    }
+
+    fun updateDebugMode(enabled: Boolean) {
+        AppDebugLog.isDebugEnabled = enabled
+        if (enabled) AppDebugLog.info("Debug", "Подробный режим отладки включён")
+        viewModelScope.launch { clientPreferences.update { it.copy(debugModeEnabled = enabled) } }
+    }
+
+    fun clearDebugLogs() {
+        AppDebugLog.clear()
+        emitToast("Журнал отладки очищен")
+    }
+
+    fun checkForUpdates(repoInput: String) {
+        val trimmed = repoInput.trim()
+        val normalized = UpdateChecker.normalizeRepoSlug(trimmed)
+        if (normalized == null) {
+            _updateCheckResult.value = UpdateCheckResult.NeedsRepo(
+                "Укажите репозиторий GitHub в формате owner/repo (например, Rafa/BeeDC)."
+            )
+            return
+        }
+        viewModelScope.launch {
+            clientPreferences.update { it.copy(updateRepo = normalized) }
+            _updateCheckResult.value = UpdateCheckResult.Checking
+            val result = UpdateChecker.checkLatestRelease(normalized, BuildConfig.VERSION_NAME)
+            _updateCheckResult.value = result
+            when (result) {
+                is UpdateCheckResult.UpdateAvailable -> emitToast("Доступна новая версия: ${result.latestTag}")
+                is UpdateCheckResult.UpToDate -> emitToast("У вас актуальная версия (${result.currentVersion})")
+                is UpdateCheckResult.Error -> emitToast(result.message)
+                else -> Unit
+            }
+        }
     }
 
     fun updateBackgroundService(context: Context, enabled: Boolean) {

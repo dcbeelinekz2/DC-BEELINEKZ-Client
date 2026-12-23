@@ -38,7 +38,10 @@ data class ClientSettings(
     val fakeShareEnabled: Boolean = false,
     val fakeShareGb: Long = 100L,
     val fakeShareFileCount: Int = 120,
-    val fakeShareFolderName: String = "KZ_Archive"
+    val fakeShareFolderName: String = "KZ_Archive",
+    val soundEffectsEnabled: Boolean = true,
+    val debugModeEnabled: Boolean = false,
+    val updateRepo: String = ""
 )
 
 class ClientPreferences(private val context: Context) {
@@ -66,6 +69,9 @@ class ClientPreferences(private val context: Context) {
         val FAKE_SHARE_GB = longPreferencesKey("fake_share_gb")
         val FAKE_SHARE_COUNT = intPreferencesKey("fake_share_count")
         val FAKE_SHARE_FOLDER = stringPreferencesKey("fake_share_folder")
+        val SOUND_EFFECTS = booleanPreferencesKey("sound_effects_enabled")
+        val DEBUG_MODE = booleanPreferencesKey("debug_mode_enabled")
+        val UPDATE_REPO = stringPreferencesKey("update_repo")
     }
 
     private fun decode(prefs: androidx.datastore.preferences.core.Preferences): ClientSettings {
@@ -100,7 +106,10 @@ class ClientPreferences(private val context: Context) {
             fakeShareEnabled = prefs[Keys.FAKE_SHARE_ENABLED] ?: false,
             fakeShareGb = prefs[Keys.FAKE_SHARE_GB] ?: 100L,
             fakeShareFileCount = prefs[Keys.FAKE_SHARE_COUNT] ?: 120,
-            fakeShareFolderName = prefs[Keys.FAKE_SHARE_FOLDER]?.ifBlank { "KZ_Archive" } ?: "KZ_Archive"
+            fakeShareFolderName = prefs[Keys.FAKE_SHARE_FOLDER]?.ifBlank { "KZ_Archive" } ?: "KZ_Archive",
+            soundEffectsEnabled = prefs[Keys.SOUND_EFFECTS] ?: true,
+            debugModeEnabled = prefs[Keys.DEBUG_MODE] ?: false,
+            updateRepo = prefs[Keys.UPDATE_REPO].orEmpty()
         )
     }
 
@@ -132,6 +141,9 @@ class ClientPreferences(private val context: Context) {
             prefs[Keys.FAKE_SHARE_GB] = next.fakeShareGb.coerceIn(0L, 100_000L)
             prefs[Keys.FAKE_SHARE_COUNT] = next.fakeShareFileCount.coerceIn(0, 5_000)
             prefs[Keys.FAKE_SHARE_FOLDER] = next.fakeShareFolderName.ifBlank { "KZ_Archive" }
+            prefs[Keys.SOUND_EFFECTS] = next.soundEffectsEnabled
+            prefs[Keys.DEBUG_MODE] = next.debugModeEnabled
+            prefs[Keys.UPDATE_REPO] = next.updateRepo.trim()
         }
     }
 }

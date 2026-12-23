@@ -222,45 +222,53 @@ class ShareCatalog(private val context: Context) {
             }
         }
 
+        private class XmlDirNode(val name: String) {
+            val dirs = linkedMapOf<String, XmlDirNode>()
+            val files = mutableListOf<SharedFileEntry>()
+        }
+
         fun buildFilesXml(entries: List<SharedFileEntry>): String {
-            val sb = StringBuilder(entries.size * 120 + 160)
+            val root = XmlDirNode("")
+            for (entry in entries) {
+                val segments = entry.relativePath
+                    .replace('\\', '/')
+                    .split('/')
+                    .filter { it.isNotBlank() }
+                if (segments.size <= 1) {
+                    root.files.add(entry)
+                } else {
+                    var current = root
+                    for (i in 0 until segments.lastIndex) {
+                        val dirName = segments[i]
+                        current = current.dirs.getOrPut(dirName) { XmlDirNode(dirName) }
+                    }
+                    current.files.add(entry)
+                }
+            }
+
+            val sb = StringBuilder(entries.size * 128 + 160)
             sb.append("<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n")
             sb.append("<FileListing Version=\"1\" CID=\"BEEDC\" Base=\"/\" Generator=\"BeeDC 1.0\">\n")
-
-            val rootFiles = mutableListOf<SharedFileEntry>()
-            val folders = linkedMapOf<String, MutableList<SharedFileEntry>>()
-
-            for (entry in entries) {
-                val clean = entry.relativePath.replace('\\', '/').trimStart('/')
-                val slash = clean.indexOf('/')
-                if (slash < 0) {
-                    rootFiles.add(entry)
-                } else {
-                    val dir = clean.substring(0, slash)
-                    folders.getOrPut(dir) { mutableListOf() }.add(
-                        entry.copy(relativePath = clean.substring(slash + 1))
-                    )
-                }
-            }
-
-            for ((dirName, dirEntries) in folders) {
-                sb.append("\t<Directory Name=\"${xmlEscape(dirName)}\">\n")
-                for (entry in dirEntries) {
-                    sb.append("\t\t<File Name=\"${xmlEscape(entry.name)}\" Size=\"${entry.sizeBytes}\"")
-                    if (entry.tth.isNotBlank()) sb.append(" TTH=\"${xmlEscape(entry.tth)}\"")
-                    sb.append("/>\n")
-                }
-                sb.append("\t</Directory>\n")
-            }
-
-            for (entry in rootFiles) {
-                sb.append("\t<File Name=\"${xmlEscape(entry.name)}\" Size=\"${entry.sizeBytes}\"")
-                if (entry.tth.isNotBlank()) sb.append(" TTH=\"${xmlEscape(entry.tth)}\"")
-                sb.append("/>\n")
-            }
-
+            appendDirNode(sb, root, depth = 1)
             sb.append("</FileListing>\n")
             return sb.toString()
+        }
+
+        private fun appendDirNode(sb: StringBuilder, node: XmlDirNode, depth: Int) {
+            val indent = "\t".repeat(depth)
+            for (child in node.dirs.values) {
+                sb.append(indent).append("<Directory Name=\"").append(xmlEscape(child.name)).append("\">\n")
+                appendDirNode(sb, child, depth + 1)
+                sb.append(indent).append("</Directory>\n")
+            }
+            for (entry in node.files) {
+                sb.append(indent).append("<File Name=\"").append(xmlEscape(entry.name))
+                    .append("\" Size=\"").append(entry.sizeBytes).append("\"")
+                if (entry.tth.isNotBlank()) {
+                    sb.append(" TTH=\"").append(xmlEscape(entry.tth)).append("\"")
+                }
+                sb.append("/>\n")
+            }
         }
 
         fun compressBzip2(input: ByteArray): ByteArray {

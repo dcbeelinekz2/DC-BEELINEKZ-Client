@@ -3,6 +3,7 @@ package com.example.protocol
 import android.content.Context
 import android.net.Uri
 import com.example.data.local.ShareCatalog
+import com.example.util.AppDebugLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class PeerServer(
     private val context: Context,
     private val shareCatalog: ShareCatalog,
+    private val transferManager: TransferManager? = null,
     private val onUploadStatus: (String) -> Unit = {}
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -50,6 +52,7 @@ class PeerServer(
                 _listeningPort.value = ss.localPort
                 _isRunning.value = true
                 onUploadStatus("Активный TCP-слушатель запущен на порту ${ss.localPort}")
+                AppDebugLog.info("PeerServer", "TCP-слушатель запущен на порту ${ss.localPort}")
 
                 while (isActive && !ss.isClosed) {
                     val client = ss.accept()
@@ -58,6 +61,7 @@ class PeerServer(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
+                AppDebugLog.error("PeerServer", "Не удалось открыть порт $targetPort: ${e.message}", e)
                 onUploadStatus("Не удалось открыть порт $targetPort: ${e.message}")
             } finally {
                 _isRunning.value = false
@@ -77,6 +81,7 @@ class PeerServer(
 
     private fun handleIncomingPeer(socket: Socket, myNick: String) {
         activePeers.incrementAndGet()
+        var transferredOwnership = false
         try {
             socket.soTimeout = PEER_TIMEOUT_MS
             val input = socket.getInputStream()
@@ -87,43 +92,67 @@ class PeerServer(
             if (firstByte == -1) return
             val firstChar = firstByte.toChar()
 
-            if (firstChar == '$') {
-                handleNmdcPeer(firstByte, input, output, myNick)
+            transferredOwnership = if (firstChar == '$') {
+                handleNmdcPeer(socket, firstByte, input, output, myNick)
             } else if (firstChar == 'C') {
-                handleAdcPeer(firstByte, input, output, myNick)
-            }
-        } catch (_: Exception) {
-            // Peer closed or timed out
+                handleAdcPeer(socket, firstByte, input, output, myNick)
+            } else false
+        } catch (e: Exception) {
+            AppDebugLog.warn("PeerServer", "Ошибка входящего пира: ${e.message}")
         } finally {
-            runCatching { socket.close() }
+            if (!transferredOwnership) runCatching { socket.close() }
             activePeers.decrementAndGet()
         }
     }
 
     private fun handleNmdcPeer(
+        socket: Socket,
         firstByte: Int,
         input: InputStream,
         output: OutputStream,
         myNick: String
-    ) {
+    ): Boolean {
         val safeNick = NmdcProtocol.sanitizeNick(myNick)
-        var line = readUntil(firstByte, input, '|') ?: return
+        var line = readUntil(firstByte, input, '|') ?: return false
         var sentHandshake = false
+        var remoteNick = ""
+        var peerSupportsAdcGet = false
+        var pendingDownloadId: Long? = null
 
         while (true) {
             when {
                 line.startsWith("\$MyNick ") -> {
+                    remoteNick = line.removePrefix("\$MyNick ").trim()
+                    pendingDownloadId = transferManager?.findQueuedForPeer(remoteNick)?.id
+                    AppDebugLog.info(
+                        "PeerServer",
+                        "Входящий NMDC пир: $remoteNick (${if (pendingDownloadId != null) "Download" else "Upload"})"
+                    )
                     if (!sentHandshake) {
                         writeUtf8(output, "\$MyNick $safeNick|")
                         writeUtf8(output, "\$Lock EXTENDEDPROTOCOLABCABCABCABCABCABC Pk=BeeDC1.0|")
                         sentHandshake = true
                     }
                 }
+                line.startsWith("\$Supports ") -> {
+                    peerSupportsAdcGet = line.contains("ADCGet", ignoreCase = true)
+                }
                 line.startsWith("\$Lock ") -> {
                     val lockPayload = line.removePrefix("\$Lock ").substringBefore(" Pk=")
                     writeUtf8(output, "\$Supports MiniSlots XmlBZList ADCGet TTHL TTHF|")
-                    writeUtf8(output, "\$Direction Upload 1000|")
+                    val direction = if (pendingDownloadId != null) "Download 25000" else "Upload 1000"
+                    writeUtf8(output, "\$Direction $direction|")
                     writeUtf8(output, "\$Key ${NmdcProtocol.lockToKey(lockPayload)}|")
+                }
+                line.startsWith("\$Key ") && pendingDownloadId != null -> {
+                    transferManager?.downloadFromAcceptedNmdcSocket(
+                        itemId = pendingDownloadId,
+                        socket = socket,
+                        input = input,
+                        output = output,
+                        peerSupportsAdcGet = peerSupportsAdcGet
+                    )
+                    return true
                 }
                 line.startsWith("\$ADCGET ") -> {
                     serveNmdcAdcGet(line, output)
@@ -135,6 +164,7 @@ class PeerServer(
             }
             line = readUntil(null, input, '|') ?: break
         }
+        return false
     }
 
     private fun serveNmdcAdcGet(line: String, output: OutputStream) {
@@ -185,12 +215,13 @@ class PeerServer(
     }
 
     private fun handleAdcPeer(
+        socket: Socket,
         firstByte: Int,
         input: InputStream,
         output: OutputStream,
         myNick: String
-    ) {
-        var line = readUntil(firstByte, input, '\n') ?: return
+    ): Boolean {
+        var line = readUntil(firstByte, input, '\n') ?: return false
         val (_, cid) = AdcProtocol.generatePidAndCid("peer:$myNick")
 
         while (true) {
@@ -198,6 +229,15 @@ class PeerServer(
                 line.startsWith("CSUP ") -> {
                     writeUtf8(output, "CSUP ADBASE ADTIGR ADBZIP\n")
                     writeUtf8(output, "CINF ID$cid TO1\n")
+                }
+                line.startsWith("CINF ") -> {
+                    val niToken = line.split(' ').firstOrNull { it.startsWith("NI") }?.drop(2)
+                    val peerNick = niToken?.let(AdcProtocol::unescapeField).orEmpty()
+                    val queued = if (peerNick.isNotBlank()) transferManager?.findQueuedForPeer(peerNick) else null
+                    if (queued != null) {
+                        transferManager?.downloadFromAcceptedAdcSocket(queued.id, socket, input, output)
+                        return true
+                    }
                 }
                 line.startsWith("CGET ") -> {
                     val tokens = line.split(' ')
@@ -232,6 +272,7 @@ class PeerServer(
             }
             line = readUntil(null, input, '\n') ?: break
         }
+        return false
     }
 
     private fun resolveRequestedBytes(identifier: String): ByteArray? = when {

@@ -11,6 +11,8 @@ import com.example.protocol.HubSessionManager
 import com.example.protocol.PeerServer
 import com.example.protocol.TransferManager
 import com.example.service.BeeDcService
+import com.example.util.AppDebugLog
+import com.example.util.BeeSoundEffects
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,18 +37,21 @@ class BeeDcApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        AppDebugLog.installCrashHandler()
         val database = HubDatabase.getInstance(this)
         hubRepository = HubRepository(database.hubDao())
         clientPreferences = ClientPreferences(this)
         shareCatalog = ShareCatalog(this)
         transferManager = TransferManager(this)
-        peerServer = PeerServer(this, shareCatalog)
+        peerServer = PeerServer(this, shareCatalog, transferManager)
         sessionManager = HubSessionManager(transferManager, shareCatalog)
         BeeDcService.ensureChannels(this)
 
         appScope.launch {
             val initial = runCatching { clientPreferences.settingsFlow.first() }.getOrNull()
             if (initial != null) {
+                AppDebugLog.isDebugEnabled = initial.debugModeEnabled
+                BeeSoundEffects.enabled = initial.soundEffectsEnabled
                 shareCatalog.loadInitial(
                     FakeShareConfig(
                         enabled = initial.fakeShareEnabled,
@@ -62,7 +67,15 @@ class BeeDcApplication : Application() {
         }
 
         appScope.launch {
+            sessionManager.connectedEvents.collect { hubName ->
+                AppDebugLog.info("Hub", "Успешный вход на хаб: $hubName")
+                BeeSoundEffects.playHubConnected()
+            }
+        }
+
+        appScope.launch {
             sessionManager.alerts.collect { alert ->
+                BeeSoundEffects.playMessageAlert()
                 val bgEnabled = runCatching { clientPreferences.settingsFlow.first().backgroundService }
                     .getOrDefault(false)
                 if (bgEnabled) {

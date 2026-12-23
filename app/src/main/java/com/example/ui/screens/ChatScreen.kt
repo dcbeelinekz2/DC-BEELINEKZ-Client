@@ -61,6 +61,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.protocol.ChatKind
@@ -75,10 +86,23 @@ import com.example.ui.components.BeeStripeRibbon
 import com.example.ui.components.ConnectionStatusBadge
 import com.example.ui.components.MultiHubTabStrip
 import com.example.ui.components.NetworkEmptyState
+import androidx.compose.ui.platform.LocalUriHandler
+import com.example.util.AppDebugLog
+import com.example.util.BbCodeParser
 import com.example.ui.theme.LocalBeeColors
 
-private val LinkRegex = Regex("(magnet:\\?[^\\s]+|dchub://[^\\s]+|adcs?://[^\\s]+)", RegexOption.IGNORE_CASE)
+private val ChatSlashCommands = listOf(
+    "/me " to "Действие",
+    "/search " to "Поиск файла",
+    "/share" to "Моя шара",
+    "/reconnect" to "Реконнект",
+    "/clear" to "Очистить",
+    "/raw " to "Пакет",
+    "/help" to "Помощь"
+)
 
+@Suppress("DEPRECATION")
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(
     sessions: List<HubSessionSummary>,
@@ -99,9 +123,12 @@ fun ChatScreen(
     onReconnect: () -> Unit,
     onHubLinkClick: (String) -> Unit,
     onMagnetLinkClick: (String) -> Unit,
+    onCopyFeedback: (String) -> Unit,
     onGoToHubs: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val clipboard = LocalClipboardManager.current
+    val coroutineScope = rememberCoroutineScope()
     var input by rememberSaveable { mutableStateOf("") }
     val chatListState = rememberLazyListState()
     val rawListState = rememberLazyListState()
@@ -116,7 +143,25 @@ fun ChatScreen(
         else messages.filter { it.kind == ChatKind.PRIVATE && it.peerNick == activePmPeer }
     }
 
+    val isNearBottom by remember(activeTab) {
+        derivedStateOf {
+            val state = if (activeTab == ChatTab.RAW) rawListState else chatListState
+            val total = state.layoutInfo.totalItemsCount
+            val lastVisible = state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total == 0 || lastVisible >= total - 3
+        }
+    }
+
+    val matchingCommands = remember(input) {
+        if (!input.startsWith("/")) emptyList()
+        else {
+            val prefix = input.lowercase()
+            ChatSlashCommands.filter { (cmd, _) -> cmd.lowercase().startsWith(prefix) || prefix == "/" }
+        }
+    }
+
     LaunchedEffect(activeSessionKey, activeTab, publicMessages.size, currentPmMessages.size) {
+        if (!isNearBottom) return@LaunchedEffect
         when (activeTab) {
             ChatTab.PUBLIC -> if (publicMessages.isNotEmpty()) chatListState.animateScrollToItem(publicMessages.lastIndex)
             ChatTab.PRIVATE -> if (currentPmMessages.isNotEmpty()) chatListState.animateScrollToItem(currentPmMessages.lastIndex)
@@ -253,81 +298,153 @@ fun ChatScreen(
                     .fillMaxWidth()
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
             ) {
-                when (activeTab) {
-                    ChatTab.PUBLIC -> {
-                        if (publicMessages.isEmpty()) {
-                            NetworkEmptyState(
-                                title = if (connectionState is HubConnectionState.Connected) "Сообщений пока нет" else "Хаб не подключён",
-                                subtitle = if (connectionState is HubConnectionState.Connected) {
-                                    "Ожидаем сообщения. Ссылки magnet:, dchub:// и adcs:// кликабельны прямо в чате."
-                                } else "Подключитесь к NMDC/ADC/ADCS-хабу на вкладке «Хабы».",
-                                actionLabel = if (connectionState !is HubConnectionState.Connected) "К хабам" else null,
-                                onAction = if (connectionState !is HubConnectionState.Connected) onGoToHubs else null
-                            )
-                        } else {
-                            LazyColumn(
-                                state = chatListState,
-                                contentPadding = PaddingValues(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                items(publicMessages, key = { it.id }) { msg ->
-                                    ChatMessageRow(
-                                        msg = msg,
-                                        onNickClick = onSelectPmPeer,
-                                        onHubLinkClick = onHubLinkClick,
-                                        onMagnetLinkClick = onMagnetLinkClick
-                                    )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when (activeTab) {
+                        ChatTab.PUBLIC -> {
+                            if (publicMessages.isEmpty()) {
+                                NetworkEmptyState(
+                                    title = if (connectionState is HubConnectionState.Connected) "Сообщений пока нет" else "Хаб не подключён",
+                                    subtitle = if (connectionState is HubConnectionState.Connected) {
+                                        "Ожидаем сообщения. Ссылки magnet:, dchub:// и adcs:// кликабельны прямо в чате. Введите / для команд."
+                                    } else "Подключитесь к NMDC/ADC/ADCS-хабу на вкладке «Хабы».",
+                                    actionLabel = if (connectionState !is HubConnectionState.Connected) "К хабам" else null,
+                                    onAction = if (connectionState !is HubConnectionState.Connected) onGoToHubs else null
+                                )
+                            } else {
+                                LazyColumn(
+                                    state = chatListState,
+                                    contentPadding = PaddingValues(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    items(publicMessages, key = { it.id }) { msg ->
+                                        ChatMessageRow(
+                                            msg = msg,
+                                            onNickClick = onSelectPmPeer,
+                                            onHubLinkClick = onHubLinkClick,
+                                            onMagnetLinkClick = onMagnetLinkClick,
+                                            onLongCopy = {
+                                                clipboard.setText(AnnotatedString(msg.text))
+                                                onCopyFeedback("Сообщение скопировано")
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        ChatTab.PRIVATE -> {
+                            if (activePmPeer == null || currentPmMessages.isEmpty()) {
+                                NetworkEmptyState(
+                                    title = if (activePmPeer == null) "Нет открытых диалогов" else "Личный чат с $activePmPeer",
+                                    subtitle = if (activePmPeer == null) {
+                                        "Нажмите на ник в общем чате или в списке пользователей."
+                                    } else "Отправьте первое личное сообщение."
+                                )
+                            } else {
+                                LazyColumn(
+                                    state = chatListState,
+                                    contentPadding = PaddingValues(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    items(currentPmMessages, key = { it.id }) { msg ->
+                                        ChatMessageRow(
+                                            msg = msg,
+                                            onNickClick = {},
+                                            onHubLinkClick = onHubLinkClick,
+                                            onMagnetLinkClick = onMagnetLinkClick,
+                                            onLongCopy = {
+                                                clipboard.setText(AnnotatedString(msg.text))
+                                                onCopyFeedback("Сообщение скопировано")
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        ChatTab.RAW -> {
+                            if (rawLog.isEmpty()) {
+                                NetworkEmptyState(
+                                    title = "Журнал протокола пуст",
+                                    subtitle = "Здесь видны живые пакеты NMDC/ADC (\$Lock, \$Key, BINF, \$SR, RES)."
+                                )
+                            } else {
+                                LazyColumn(
+                                    state = rawListState,
+                                    contentPadding = PaddingValues(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    items(rawLog, key = { it.id }) { entry ->
+                                        RawLogRow(entry = entry)
+                                    }
                                 }
                             }
                         }
                     }
 
-                    ChatTab.PRIVATE -> {
-                        if (activePmPeer == null || currentPmMessages.isEmpty()) {
-                            NetworkEmptyState(
-                                title = if (activePmPeer == null) "Нет открытых диалогов" else "Личный чат с $activePmPeer",
-                                subtitle = if (activePmPeer == null) {
-                                    "Нажмите на ник в общем чате или в списке пользователей."
-                                } else "Отправьте первое личное сообщение."
-                            )
-                        } else {
-                            LazyColumn(
-                                state = chatListState,
-                                contentPadding = PaddingValues(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                items(currentPmMessages, key = { it.id }) { msg ->
-                                    ChatMessageRow(
-                                        msg = msg,
-                                        onNickClick = {},
-                                        onHubLinkClick = onHubLinkClick,
-                                        onMagnetLinkClick = onMagnetLinkClick
-                                    )
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !isNearBottom,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(12.dp)
+                    ) {
+                        Surface(
+                            onClick = {
+                                coroutineScope.launch {
+                                    when (activeTab) {
+                                        ChatTab.PUBLIC -> if (publicMessages.isNotEmpty()) chatListState.animateScrollToItem(publicMessages.lastIndex)
+                                        ChatTab.PRIVATE -> if (currentPmMessages.isNotEmpty()) chatListState.animateScrollToItem(currentPmMessages.lastIndex)
+                                        ChatTab.RAW -> if (rawLog.isNotEmpty()) rawListState.animateScrollToItem(rawLog.lastIndex)
+                                    }
                                 }
+                            },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            tonalElevation = 4.dp,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "Прокрутить вниз",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
                             }
                         }
                     }
+                }
+            }
 
-                    ChatTab.RAW -> {
-                        if (rawLog.isEmpty()) {
-                            NetworkEmptyState(
-                                title = "Журнал протокола пуст",
-                                subtitle = "Здесь видны живые пакеты NMDC/ADC (\$Lock, \$Key, BINF, \$SR, RES)."
-                            )
-                        } else {
-                            LazyColumn(
-                                state = rawListState,
-                                contentPadding = PaddingValues(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                items(rawLog, key = { it.id }) { entry ->
-                                    RawLogRow(entry = entry)
+            AnimatedVisibility(visible = matchingCommands.isNotEmpty()) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 8.dp)
+                ) {
+                    items(matchingCommands, key = { it.first }) { (cmd, desc) ->
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                if (cmd.endsWith(" ")) {
+                                    input = cmd
+                                } else {
+                                    onSendMessage(cmd)
+                                    input = ""
                                 }
-                            }
-                        }
+                            },
+                            label = {
+                                Text(
+                                    text = "${cmd.trim()} • $desc",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1
+                                )
+                            },
+                            modifier = Modifier.height(48.dp)
+                        )
                     }
                 }
             }
@@ -340,7 +457,7 @@ fun ChatScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val placeholder = when (activeTab) {
-                    ChatTab.PUBLIC -> "Сообщение или /me, /raw, /clear"
+                    ChatTab.PUBLIC -> "Сообщение или / для команд…"
                     ChatTab.PRIVATE -> if (activePmPeer != null) "ЛС для $activePmPeer…" else "Сначала выберите ник…"
                     ChatTab.RAW -> "Команда NMDC или ADC…"
                 }
@@ -408,31 +525,27 @@ private fun LinkifiedMessageText(
     onMagnetLinkClick: (String) -> Unit
 ) {
     val primaryColor = MaterialTheme.colorScheme.primary
-    val annotated = remember(text, primaryColor) {
-        buildAnnotatedString {
-            append(text)
-            LinkRegex.findAll(text).forEach { match ->
-                val url = match.value
-                val annotation = LinkAnnotation.Clickable(
-                    tag = url,
-                    styles = TextLinkStyles(
-                        style = SpanStyle(
-                            color = primaryColor,
-                            fontWeight = FontWeight.Medium,
-                            textDecoration = TextDecoration.Underline
-                        )
-                    ),
-                    linkInteractionListener = {
-                        if (url.startsWith("magnet:", ignoreCase = true)) {
-                            onMagnetLinkClick(url)
-                        } else {
-                            onHubLinkClick(url)
-                        }
+    val quoteBg = MaterialTheme.colorScheme.surfaceContainerHigh
+    val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest
+    val uriHandler = LocalUriHandler.current
+
+    val annotated = remember(text, primaryColor, quoteBg, codeBg) {
+        BbCodeParser.parse(
+            input = text,
+            linkColor = primaryColor,
+            quoteBgColor = quoteBg,
+            codeBgColor = codeBg,
+            onLinkClick = { url ->
+                when {
+                    url.startsWith("magnet:", ignoreCase = true) -> onMagnetLinkClick(url)
+                    url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true) -> {
+                        runCatching { uriHandler.openUri(url) }
+                            .onFailure { AppDebugLog.warn("Chat", "Не удалось открыть ссылку: $url (${it.message})") }
                     }
-                )
-                addLink(annotation, match.range.first, match.range.last + 1)
+                    else -> onHubLinkClick(url)
+                }
             }
-        }
+        )
     }
     Text(
         text = annotated,
@@ -441,12 +554,14 @@ private fun LinkifiedMessageText(
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatMessageRow(
     msg: ChatMessage,
     onNickClick: (String) -> Unit,
     onHubLinkClick: (String) -> Unit,
-    onMagnetLinkClick: (String) -> Unit
+    onMagnetLinkClick: (String) -> Unit,
+    onLongCopy: () -> Unit
 ) {
     val beeColors = LocalBeeColors.current
     val timeText = NmdcFormatters.formatShortTime(msg.timestampMillis)
@@ -508,6 +623,10 @@ private fun ChatMessageRow(
                         color = if (msg.isFromOperator) beeColors.operator.copy(alpha = 0.4f)
                         else MaterialTheme.colorScheme.outlineVariant,
                         shape = RoundedCornerShape(12.dp)
+                    )
+                    .combinedClickable(
+                        onClick = {},
+                        onLongClick = onLongCopy
                     )
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {

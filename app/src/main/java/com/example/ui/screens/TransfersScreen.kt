@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -26,8 +28,12 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -35,14 +41,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import com.example.R
 import com.example.protocol.NmdcFormatters
 import com.example.protocol.TransferItem
@@ -50,6 +63,14 @@ import com.example.protocol.TransferStatus
 import com.example.ui.components.BeeStripeRibbon
 import com.example.ui.components.NetworkEmptyState
 import com.example.ui.theme.LocalBeeColors
+import java.io.File
+
+private enum class TransferFilter(val label: String) {
+    ALL("Все"),
+    ACTIVE("Активные"),
+    COMPLETED("Готовые"),
+    FAILED("Ошибки")
+}
 
 @Composable
 fun TransfersScreen(
@@ -59,12 +80,36 @@ fun TransfersScreen(
     onRetry: (Long) -> Unit,
     onRemove: (Long) -> Unit,
     onClearCompleted: () -> Unit,
+    onOpenFileList: (TransferItem) -> Unit,
+    onToast: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    var activeFilter by rememberSaveable { mutableStateOf(TransferFilter.ALL) }
+
     val activeCount = transfers.count {
-        it.status == TransferStatus.DOWNLOADING || it.status == TransferStatus.CONNECTING
+        it.status == TransferStatus.DOWNLOADING || it.status == TransferStatus.CONNECTING || it.status == TransferStatus.QUEUED
     }
     val completedCount = transfers.count { it.status == TransferStatus.COMPLETED }
+    val failedCount = transfers.count { it.status == TransferStatus.FAILED }
+    val totalSpeed = transfers.sumOf {
+        if (it.status == TransferStatus.DOWNLOADING) it.speedBytesPerSec else 0L
+    }
+
+    val visibleTransfers = remember(transfers, activeFilter) {
+        when (activeFilter) {
+            TransferFilter.ALL -> transfers
+            TransferFilter.ACTIVE -> transfers.filter {
+                it.status == TransferStatus.DOWNLOADING ||
+                    it.status == TransferStatus.CONNECTING ||
+                    it.status == TransferStatus.QUEUED
+            }
+            TransferFilter.COMPLETED -> transfers.filter { it.status == TransferStatus.COMPLETED }
+            TransferFilter.FAILED -> transfers.filter {
+                it.status == TransferStatus.FAILED || it.status == TransferStatus.CANCELLED
+            }
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
@@ -111,9 +156,51 @@ fun TransfersScreen(
 
             Spacer(modifier = Modifier.height(6.dp))
             BeeStripeRibbon(height = 3.dp)
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            if (transfers.isEmpty()) {
+            if (transfers.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TransferStatPill(
+                        label = "Скорость",
+                        value = if (totalSpeed > 0L) "${NmdcFormatters.formatBytes(totalSpeed)}/с" else "0 Б/с",
+                        modifier = Modifier.weight(1.2f)
+                    )
+                    TransferStatPill(
+                        label = "В работе",
+                        value = activeCount.toString(),
+                        modifier = Modifier.weight(0.9f)
+                    )
+                    TransferStatPill(
+                        label = "Ошибки",
+                        value = failedCount.toString(),
+                        modifier = Modifier.weight(0.9f)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(TransferFilter.entries, key = { it.name }) { filter ->
+                        FilterChip(
+                            selected = activeFilter == filter,
+                            onClick = { activeFilter = filter },
+                            label = { Text(filter.label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ),
+                            modifier = Modifier.height(48.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            if (visibleTransfers.isEmpty()) {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -122,8 +209,12 @@ fun TransfersScreen(
                         .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
                 ) {
                     NetworkEmptyState(
-                        title = "Очередь загрузок пуста",
-                        subtitle = "Нажмите на значок загрузки в результатах поиска или запросите файл-лист у пользователя — прямые C2C-передачи появятся здесь."
+                        title = if (transfers.isEmpty()) "Очередь загрузок пуста" else "В этом фильтре пусто",
+                        subtitle = if (transfers.isEmpty()) {
+                            "Нажмите на значок загрузки в результатах поиска или запросите файл-лист у пользователя — прямые C2C-передачи появятся здесь."
+                        } else {
+                            "Переключите фильтр на «Все», чтобы увидеть остальные передачи."
+                        }
                     )
                 }
             } else {
@@ -132,12 +223,36 @@ fun TransfersScreen(
                     contentPadding = PaddingValues(bottom = 24.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(transfers, key = { it.id }) { item ->
+                    items(visibleTransfers, key = { it.id }) { item ->
                         TransferCard(
                             item = item,
                             onCancel = { onCancel(item.id) },
                             onRetry = { onRetry(item.id) },
-                            onRemove = { onRemove(item.id) }
+                            onRemove = { onRemove(item.id) },
+                            onOpenFileList = { onOpenFileList(item) },
+                            onShare = {
+                                val path = item.localPath
+                                if (path.isNullOrBlank()) {
+                                    onToast("Локальный файл не найден")
+                                } else {
+                                    runCatching {
+                                        val file = File(path)
+                                        val uri = FileProvider.getUriForFile(
+                                            context,
+                                            "${context.packageName}.fileprovider",
+                                            file
+                                        )
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "*/*"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(shareIntent, item.fileName))
+                                    }.onFailure {
+                                        onToast("Не удалось открыть файл: ${it.message}")
+                                    }
+                                }
+                            }
                         )
                     }
                 }
@@ -147,11 +262,34 @@ fun TransfersScreen(
 }
 
 @Composable
+private fun TransferStatPill(label: String, value: String, modifier: Modifier = Modifier) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            Text(
+                value,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 private fun TransferCard(
     item: TransferItem,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    onOpenFileList: () -> Unit,
+    onShare: () -> Unit
 ) {
     val beeColors = LocalBeeColors.current
     val (icon, tint) = when (item.status) {
@@ -161,6 +299,10 @@ private fun TransferCard(
         TransferStatus.QUEUED -> Icons.Rounded.Schedule to beeColors.passive
         TransferStatus.CANCELLED -> Icons.Rounded.Close to MaterialTheme.colorScheme.onSurfaceVariant
     }
+
+    val isFileList = item.fileName.endsWith(".xml.bz2", ignoreCase = true) ||
+        item.fileName.endsWith(".xml", ignoreCase = true) ||
+        item.remotePath.equals("files.xml.bz2", ignoreCase = true)
 
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -218,6 +360,25 @@ private fun TransferCard(
                         }
                     }
                     TransferStatus.COMPLETED -> {
+                        if (isFileList && !item.localPath.isNullOrBlank()) {
+                            IconButton(onClick = onOpenFileList) {
+                                Icon(
+                                    Icons.Rounded.FolderOpen,
+                                    contentDescription = "Открыть файл-лист",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        if (!item.localPath.isNullOrBlank()) {
+                            IconButton(onClick = onShare) {
+                                Icon(
+                                    Icons.Rounded.Share,
+                                    contentDescription = "Поделиться файлом",
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
                         IconButton(onClick = onRemove) {
                             Icon(Icons.Rounded.Delete, contentDescription = "Удалить", modifier = Modifier.size(19.dp))
                         }
@@ -259,8 +420,12 @@ private fun TransferCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (item.speedBytesPerSec > 0L) {
+                    val eta = if (item.totalBytes > item.downloadedBytes) {
+                        val secs = (item.totalBytes - item.downloadedBytes) / item.speedBytesPerSec
+                        " • ~${formatEta(secs)}"
+                    } else ""
                     Text(
-                        text = "${NmdcFormatters.formatBytes(item.speedBytesPerSec)}/с",
+                        text = "${NmdcFormatters.formatBytes(item.speedBytesPerSec)}/с$eta",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary
@@ -275,5 +440,14 @@ private fun TransferCard(
                 )
             }
         }
+    }
+}
+
+private fun formatEta(seconds: Long): String {
+    val s = seconds.coerceAtLeast(0L)
+    return when {
+        s < 60L -> "${s}с"
+        s < 3600L -> "%d:%02d".format(s / 60L, s % 60L)
+        else -> "%dч %02dм".format(s / 3600L, (s % 3600L) / 60L)
     }
 }

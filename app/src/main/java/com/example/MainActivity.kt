@@ -66,12 +66,15 @@ import com.example.protocol.SearchFileType
 import com.example.protocol.TransferStatus
 import com.example.ui.BeeDcViewModel
 import com.example.ui.screens.ChatScreen
+import com.example.ui.screens.DebugLogScreen
+import com.example.ui.screens.FileListScreen
 import com.example.ui.screens.HubsScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TransfersScreen
 import com.example.ui.screens.UsersScreen
 import com.example.ui.theme.BeeDcTheme
+import com.example.util.DebugLevel
 
 const val ROUTE_HUBS = "hubs"
 const val ROUTE_CHAT = "chat"
@@ -79,6 +82,8 @@ const val ROUTE_USERS = "users"
 const val ROUTE_SEARCH = "search"
 const val ROUTE_SETTINGS = "settings"
 const val ROUTE_TRANSFERS = "transfers"
+const val ROUTE_FILE_LIST = "file_list"
+const val ROUTE_DEBUG_LOG = "debug_log"
 
 private data class BeeDestination(
     val route: String,
@@ -174,6 +179,12 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
     val shareSnapshot by viewModel.shareSnapshot.collectAsStateWithLifecycle()
     val peerServerRunning by viewModel.peerServerRunning.collectAsStateWithLifecycle()
     val peerServerPort by viewModel.peerServerPort.collectAsStateWithLifecycle()
+    val openedFileList by viewModel.openedFileList.collectAsStateWithLifecycle()
+    val isLoadingFileList by viewModel.isLoadingFileList.collectAsStateWithLifecycle()
+    val fileListError by viewModel.fileListError.collectAsStateWithLifecycle()
+    val debugLogs by viewModel.debugLogs.collectAsStateWithLifecycle()
+    val debugErrorCount = debugLogs.count { it.level == DebugLevel.ERROR || it.level == DebugLevel.CRASH }
+    val updateCheckResult by viewModel.updateCheckResult.collectAsStateWithLifecycle()
 
     val activeTransferCount = transfers.count {
         it.status == TransferStatus.QUEUED ||
@@ -211,7 +222,7 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
-                if (!useRail && currentRoute != ROUTE_TRANSFERS) {
+                if (!useRail && currentRoute != ROUTE_TRANSFERS && currentRoute != ROUTE_FILE_LIST && currentRoute != ROUTE_DEBUG_LOG) {
                     NavigationBar(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         tonalElevation = 2.dp
@@ -334,7 +345,11 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
                                 onCloseSession = viewModel::closeSession,
                                 onTabChange = viewModel::setActiveChatTab,
                                 onSelectPmPeer = viewModel::openPrivateChat,
-                                onSendMessage = viewModel::sendChatMessage,
+                                onSendMessage = { msg ->
+                                    if (viewModel.sendChatMessage(msg) == "open_search") {
+                                        navigateTo(ROUTE_SEARCH)
+                                    }
+                                },
                                 onClearChat = viewModel::clearChat,
                                 onClearRawLog = viewModel::clearRawLog,
                                 onReconnect = viewModel::reconnect,
@@ -356,6 +371,7 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
                                         viewModel.emitToast("Magnet-ссылка скопирована")
                                     }
                                 },
+                                onCopyFeedback = viewModel::emitToast,
                                 onGoToHubs = { navigateTo(ROUTE_HUBS) }
                             )
                         }
@@ -424,6 +440,8 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
                                 peerServerRunning = peerServerRunning,
                                 peerServerPort = peerServerPort,
                                 isIndexingShare = isIndexingShare,
+                                debugErrorCount = debugErrorCount,
+                                updateCheckResult = updateCheckResult,
                                 onSaveProfile = viewModel::updateProfileSettings,
                                 onModeChange = viewModel::updateConnectionMode,
                                 onSaveActiveEndpoint = viewModel::updateActiveEndpoint,
@@ -435,8 +453,17 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
                                     viewModel.updateBackgroundService(context, enabled)
                                 },
                                 onAllowSelfSignedTlsChange = viewModel::updateAllowSelfSignedTls,
+                                onSoundEffectsChange = viewModel::updateSoundEffects,
+                                onTestSound = viewModel::testSoundEffects,
+                                onDebugModeChange = viewModel::updateDebugMode,
+                                onOpenDebugLog = { navController.navigate(ROUTE_DEBUG_LOG) },
+                                onCheckUpdates = viewModel::checkForUpdates,
                                 onPickShareFolder = { uri -> viewModel.indexShareFolder(context, uri) },
                                 onClearShareIndex = viewModel::clearShareIndex,
+                                onPreviewOwnShare = {
+                                    viewModel.openOwnFileList()
+                                    navController.navigate(ROUTE_FILE_LIST)
+                                },
                                 onUpdateFakeShare = viewModel::updateFakeShare
                             )
                         }
@@ -448,7 +475,36 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
                                 onCancel = viewModel::cancelTransfer,
                                 onRetry = viewModel::retryTransfer,
                                 onRemove = viewModel::removeTransfer,
-                                onClearCompleted = viewModel::clearCompletedTransfers
+                                onClearCompleted = viewModel::clearCompletedTransfers,
+                                onOpenFileList = { item ->
+                                    viewModel.openRemoteFileList(item)
+                                    navController.navigate(ROUTE_FILE_LIST)
+                                },
+                                onToast = viewModel::emitToast
+                            )
+                        }
+
+                        composable(ROUTE_FILE_LIST) {
+                            FileListScreen(
+                                fileList = openedFileList,
+                                isLoading = isLoadingFileList,
+                                errorMessage = fileListError,
+                                onBack = { navController.popBackStack() },
+                                onEnqueueFile = { peer, hubKey, file ->
+                                    viewModel.enqueueFileListEntry(peer, hubKey, file)
+                                },
+                                onCopyFeedback = viewModel::emitToast
+                            )
+                        }
+
+                        composable(ROUTE_DEBUG_LOG) {
+                            DebugLogScreen(
+                                debugEnabled = settings.debugModeEnabled,
+                                entries = debugLogs,
+                                onToggleDebug = viewModel::updateDebugMode,
+                                onClear = viewModel::clearDebugLogs,
+                                onBack = { navController.popBackStack() },
+                                onToast = viewModel::emitToast
                             )
                         }
                     }

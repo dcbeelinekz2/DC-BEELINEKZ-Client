@@ -1,7 +1,10 @@
 package com.example.protocol
 
 import com.example.data.local.ShareCatalog
+import com.example.util.AppDebugLog
 import kotlinx.coroutines.CancellationException
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,7 +45,9 @@ class HubClient(
     val sessionKey: String,
     private val shareCatalog: ShareCatalog? = null,
     private val onAlert: (HubAlert) -> Unit = {},
-    private val onConnectToMe: (hubKey: String, myNick: String, ip: String, port: Int) -> Unit = { _, _, _, _ -> }
+    private val onHubConnected: (hubKey: String, hubName: String) -> Unit = { _, _ -> },
+    private val onPassivePeerBlocked: (peerNick: String, reason: String) -> Unit = { _, _ -> },
+    private val onConnectToMe: (hubKey: String, myNick: String, ip: String, port: Int, preferredPeerNick: String?, isAdc: Boolean) -> Unit = { _, _, _, _, _, _ -> }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val msgIdGen = AtomicLong(1L)
@@ -60,6 +65,8 @@ class HubClient(
 
     // ADC session state
     private var myAdcSid: String = ""
+    private var myHubReportedIp: String = ""
+    private var notifiedConnectedForSession: Boolean = false
     private val sidToNick = ConcurrentHashMap<String, String>()
 
     private val usersMap = ConcurrentHashMap<String, HubUser>()
@@ -107,6 +114,8 @@ class HubClient(
         opSet.clear()
         sidToNick.clear()
         myAdcSid = ""
+        myHubReportedIp = ""
+        notifiedConnectedForSession = false
         _users.value = emptyList()
         _unreadPmPeers.value = emptySet()
 
@@ -138,6 +147,7 @@ class HubClient(
                 throw ce
             } catch (e: Exception) {
                 val reason = e.message?.ifBlank { e.javaClass.simpleName } ?: "Ошибка сети"
+                AppDebugLog.error("Hub/$sessionKey", "Ошибка подключения: $reason", e)
                 appendLog(LogDirection.INFO, "Connection error: $reason")
                 appendSystemMessage("Ошибка подключения: $reason")
                 _connectionState.value = HubConnectionState.Error(reason, config.address)
@@ -317,13 +327,26 @@ class HubClient(
 
     fun requestRevConnect(remoteNick: String) {
         val cfg = currentConfig ?: return
+        val remotePeer = usersMap[remoteNick]
+        val resolvedActiveIp = resolveActiveIp(cfg)
+
+        if (cfg.connectionMode == ConnectionMode.PASSIVE && remotePeer?.isPassive == true) {
+            val reason = "Пир $remoteNick в пассивном режиме. Чтобы качать у пассивных пользователей, включите «Активный режим» в настройках BeeDC."
+            appendSystemMessage(reason)
+            AppDebugLog.warn("C2C", "Passive->Passive блокировка: $remoteNick ($sessionKey)")
+            onPassivePeerBlocked(remoteNick, reason)
+            return
+        }
+
         if (cfg.address.protocol == HubProtocol.NMDC) {
-            if (cfg.connectionMode == ConnectionMode.ACTIVE && cfg.activeIp.isNotBlank() && cfg.activePort in 1..65535) {
-                sendRawAsync(NmdcProtocol.buildConnectToMe(remoteNick, cfg.activeIp, cfg.activePort))
-                appendSystemMessage("Отправлен \$ConnectToMe к $remoteNick (${cfg.activeIp}:${cfg.activePort}).")
+            if (cfg.connectionMode == ConnectionMode.ACTIVE && resolvedActiveIp.isNotBlank() && cfg.activePort in 1..65535) {
+                sendRawAsync(NmdcProtocol.buildConnectToMe(remoteNick, resolvedActiveIp, cfg.activePort))
+                appendSystemMessage("Отправлен \$ConnectToMe к $remoteNick ($resolvedActiveIp:${cfg.activePort}).")
+                AppDebugLog.info("C2C", "NMDC \$ConnectToMe -> $remoteNick ($resolvedActiveIp:${cfg.activePort})")
             } else {
                 sendRawAsync(NmdcProtocol.buildRevConnectToMe(cfg.nick, remoteNick))
                 appendSystemMessage("Запрошено соединение с $remoteNick (\$RevConnectToMe).")
+                AppDebugLog.info("C2C", "NMDC \$RevConnectToMe -> $remoteNick")
             }
         } else {
             val targetSid = sidToNick.entries.firstOrNull { it.value.equals(remoteNick, ignoreCase = true) }?.key
@@ -331,16 +354,35 @@ class HubClient(
                 val enc = cfg.address.protocol == HubProtocol.ADCS
                 if (cfg.connectionMode == ConnectionMode.ACTIVE && cfg.activePort in 1..65535) {
                     sendRawAsync(AdcProtocol.buildConnectToMe(myAdcSid, targetSid, cfg.activePort, encrypted = enc))
-                    appendSystemMessage("Отправлен ADC DCTM к $remoteNick.")
+                    appendSystemMessage("Отправлен ADC DCTM к $remoteNick (порт ${cfg.activePort}).")
+                    AppDebugLog.info("C2C", "ADC DCTM -> $remoteNick (port ${cfg.activePort})")
                 } else {
                     sendRawAsync(AdcProtocol.buildRevConnectToMe(myAdcSid, targetSid, encrypted = enc))
                     appendSystemMessage("Отправлен ADC DRCM к $remoteNick.")
+                    AppDebugLog.info("C2C", "ADC DRCM -> $remoteNick")
                 }
             } else {
-                appendSystemMessage("Не найден ADC SID для $remoteNick.")
+                val msg = "Не найден ADC SID для $remoteNick."
+                appendSystemMessage(msg)
+                AppDebugLog.warn("C2C", msg)
             }
         }
     }
+
+    private fun resolveActiveIp(cfg: HubConnectConfig): String {
+        if (cfg.activeIp.isNotBlank()) return cfg.activeIp.trim()
+        if (myHubReportedIp.isNotBlank()) return myHubReportedIp
+        return detectLocalIpv4().orEmpty()
+    }
+
+    private fun detectLocalIpv4(): String? = runCatching {
+        val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+        interfaces
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { it.inetAddresses.toList() }
+            .firstOrNull { it is Inet4Address && !it.isLoopbackAddress && !it.isLinkLocalAddress }
+            ?.hostAddress
+    }.getOrNull()
 
     fun clearUnreadPm(peerNick: String) {
         _unreadPmPeers.update { it - peerNick }
@@ -472,6 +514,10 @@ class HubClient(
                     encoding = HubEncoding.UTF8
                 )
                 appendSystemMessage("Вход в ADC выполнен как ${config.nick} (SID: $myAdcSid).")
+                if (!notifiedConnectedForSession) {
+                    notifiedConnectedForSession = true
+                    onHubConnected(sessionKey, currentHubName(config))
+                }
             }
             is AdcProtocol.AdcEvent.HubInfo -> {
                 _connectionState.update { current ->
@@ -493,12 +539,21 @@ class HubClient(
                 val desc = event.fields["DE"]?.let(AdcProtocol::unescapeField) ?: usersMap[nick]?.description.orEmpty()
                 val ve = event.fields["VE"]?.let(AdcProtocol::unescapeField) ?: usersMap[nick]?.tag.orEmpty()
                 val em = event.fields["EM"]?.let(AdcProtocol::unescapeField) ?: usersMap[nick]?.email.orEmpty()
+                val ip = event.fields["I4"]?.trim()?.takeIf { it.isNotBlank() && it != "0.0.0.0" }
+                    ?: usersMap[nick]?.ip.orEmpty()
+                val supports = event.fields["SU"].orEmpty()
+                val isPassive = supports.isNotBlank() && !supports.contains("TCP4", ignoreCase = true)
+                if (event.sid == myAdcSid && ip.isNotBlank()) {
+                    myHubReportedIp = ip
+                }
                 usersMap[nick] = HubUser(
                     nick = nick,
                     description = desc,
                     tag = ve,
                     email = em,
                     shareBytes = share,
+                    ip = ip,
+                    isPassive = if (supports.isNotBlank()) isPassive else (usersMap[nick]?.isPassive ?: false),
                     isOperator = isOp || (nick in opSet)
                 )
                 if (isOp) opSet.add(nick)
@@ -572,9 +627,11 @@ class HubClient(
             is AdcProtocol.AdcEvent.ConnectToMe -> {
                 val senderNick = sidToNick[event.fromSid] ?: event.fromSid
                 val peerIp = usersMap[senderNick]?.ip.orEmpty()
-                appendLog(LogDirection.INFO, "ADC DCTM from $senderNick (${event.proto}, port ${event.port})")
+                appendLog(LogDirection.INFO, "ADC DCTM from $senderNick (${event.proto}, port ${event.port}, ip=$peerIp)")
                 if (peerIp.isNotBlank() && event.port in 1..65535) {
-                    onConnectToMe(sessionKey, config.nick, peerIp, event.port)
+                    onConnectToMe(sessionKey, config.nick, peerIp, event.port, senderNick, true)
+                } else {
+                    AppDebugLog.warn("C2C", "ADC DCTM от $senderNick без IPv4 адреса (поле I4 отсутствует)")
                 }
             }
             is AdcProtocol.AdcEvent.RevConnectToMe -> {
@@ -673,6 +730,10 @@ class HubClient(
                         )
                     }
                     appendSystemMessage("Вход выполнен как ${config.nick}.")
+                    if (!notifiedConnectedForSession) {
+                        notifiedConnectedForSession = true
+                        onHubConnected(sessionKey, currentHubName(config))
+                    }
                 } else {
                     usersMap.putIfAbsent(event.nick, HubUser(nick = event.nick, isOperator = event.nick in opSet))
                     publishUsers()
@@ -705,6 +766,9 @@ class HubClient(
             }
             is NmdcEvent.UserIp -> {
                 event.entries.forEach { (nick, ip) ->
+                    if (nick.equals(config.nick, ignoreCase = true) && ip.isNotBlank()) {
+                        myHubReportedIp = ip
+                    }
                     val existing = usersMap[nick] ?: HubUser(nick = nick, isOperator = nick in opSet)
                     usersMap[nick] = existing.copy(ip = ip)
                 }
@@ -791,16 +855,17 @@ class HubClient(
             }
             is NmdcEvent.RevConnectToMe -> {
                 appendLog(LogDirection.INFO, "Peer ${event.remoteNick} requested reverse connect")
+                val resolvedIp = resolveActiveIp(config)
                 if (config.connectionMode == ConnectionMode.ACTIVE &&
-                    config.activeIp.isNotBlank() &&
+                    resolvedIp.isNotBlank() &&
                     config.activePort in 1..65535
                 ) {
-                    sendRawAsync(NmdcProtocol.buildConnectToMe(event.remoteNick, config.activeIp, config.activePort))
+                    sendRawAsync(NmdcProtocol.buildConnectToMe(event.remoteNick, resolvedIp, config.activePort))
                 }
             }
             is NmdcEvent.ConnectToMe -> {
                 appendLog(LogDirection.INFO, "ConnectToMe -> ${event.ip}:${event.port}")
-                onConnectToMe(sessionKey, config.nick, event.ip, event.port)
+                onConnectToMe(sessionKey, config.nick, event.ip, event.port, null, false)
             }
             is NmdcEvent.StatusMessage -> {
                 appendMessage(
@@ -819,8 +884,13 @@ class HubClient(
 
     private fun maybeNotifyMention(sender: String, text: String, config: HubConnectConfig) {
         if (sender.equals(config.nick, ignoreCase = true)) return
-        if (config.nick.length >= 3 && text.contains(config.nick, ignoreCase = true)) {
-            onAlert(HubAlert(sessionKey, currentHubName(config), sender, text, isPrivate = false))
+        val myNick = config.nick
+        if (myNick.length >= 2) {
+            val escaped = Regex.escape(myNick)
+            val isMention = Regex("(?i)(^|[\\s@,:(])$escaped($|[\\s,.:;!?\\)])").containsMatchIn(text)
+            if (isMention || (myNick.length >= 3 && text.contains(myNick, ignoreCase = true))) {
+                onAlert(HubAlert(sessionKey, currentHubName(config), sender, text, isPrivate = false))
+            }
         }
     }
 
@@ -854,6 +924,7 @@ class HubClient(
             }
         } catch (e: Exception) {
             appendLog(LogDirection.INFO, "Write failed: ${e.message}")
+            AppDebugLog.warn("Hub/$sessionKey", "Ошибка отправки пакета: ${e.message}")
         }
     }
 

@@ -58,9 +58,12 @@ import com.example.data.local.ShareCatalogSnapshot
 import com.example.protocol.ConnectionMode
 import com.example.protocol.HubEncoding
 import com.example.protocol.NmdcFormatters
+import androidx.compose.ui.platform.LocalUriHandler
+import com.example.BuildConfig
 import com.example.ui.components.BeeStripeRibbon
 import com.example.ui.theme.LocalBeeColors
 import com.example.ui.theme.ThemeMode
+import com.example.util.UpdateCheckResult
 
 private val FakeSharePresetsGb = listOf(50L to "50 ГБ", 250L to "250 ГБ", 1024L to "1 ТБ", 5120L to "5 ТБ")
 
@@ -71,6 +74,8 @@ fun SettingsScreen(
     peerServerRunning: Boolean,
     peerServerPort: Int?,
     isIndexingShare: Boolean,
+    debugErrorCount: Int,
+    updateCheckResult: UpdateCheckResult,
     onSaveProfile: (nick: String, desc: String, email: String, speed: String, shareGb: Long) -> Unit,
     onModeChange: (ConnectionMode) -> Unit,
     onSaveActiveEndpoint: (ip: String, portText: String) -> Unit,
@@ -80,12 +85,19 @@ fun SettingsScreen(
     onAutoReconnectChange: (Boolean) -> Unit,
     onBackgroundServiceChange: (Boolean) -> Unit,
     onAllowSelfSignedTlsChange: (Boolean) -> Unit,
+    onSoundEffectsChange: (Boolean) -> Unit,
+    onTestSound: () -> Unit,
+    onDebugModeChange: (Boolean) -> Unit,
+    onOpenDebugLog: () -> Unit,
+    onCheckUpdates: (repo: String) -> Unit,
     onPickShareFolder: (android.net.Uri) -> Unit,
     onClearShareIndex: () -> Unit,
+    onPreviewOwnShare: () -> Unit,
     onUpdateFakeShare: (enabled: Boolean, sizeGb: Long, fileCount: Int, folderName: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     val beeColors = LocalBeeColors.current
     var nick by rememberSaveable { mutableStateOf(settings.nick) }
     var description by rememberSaveable { mutableStateOf(settings.description) }
@@ -97,6 +109,7 @@ fun SettingsScreen(
     var fakeGb by rememberSaveable { mutableStateOf(settings.fakeShareGb.toString()) }
     var fakeCount by rememberSaveable { mutableStateOf(settings.fakeShareFileCount.toString()) }
     var fakeFolder by rememberSaveable { mutableStateOf(settings.fakeShareFolderName) }
+    var updateRepo by rememberSaveable { mutableStateOf(settings.updateRepo) }
 
     val folderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -126,7 +139,8 @@ fun SettingsScreen(
         settings.activePort,
         settings.fakeShareGb,
         settings.fakeShareFileCount,
-        settings.fakeShareFolderName
+        settings.fakeShareFolderName,
+        settings.updateRepo
     ) {
         nick = settings.nick
         description = settings.description
@@ -138,6 +152,7 @@ fun SettingsScreen(
         fakeGb = settings.fakeShareGb.toString()
         fakeCount = settings.fakeShareFileCount.toString()
         fakeFolder = settings.fakeShareFolderName
+        updateRepo = settings.updateRepo
     }
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -255,6 +270,13 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = beeColors.online
                     )
+                    OutlinedButton(
+                        onClick = onPreviewOwnShare,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("preview_own_share_button")
+                    ) {
+                        Text("Открыть свой files.xml.bz2")
+                    }
                 }
             }
 
@@ -456,6 +478,38 @@ fun SettingsScreen(
                 )
             }
 
+            SettingsCard(title = "Звук и режим отладки") {
+                ToggleRow(
+                    title = "Звуковые сигналы",
+                    subtitle = "Короткий звук при входе на хаб, открытии шары и ЛС/упоминаниях в чате",
+                    checked = settings.soundEffectsEnabled,
+                    onCheckedChange = onSoundEffectsChange
+                )
+                OutlinedButton(
+                    onClick = onTestSound,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("test_sound_button")
+                ) {
+                    Text("Проверить звуковой сигнал")
+                }
+                ToggleRow(
+                    title = "Режим отладки (журнал ошибок)",
+                    subtitle = "Включает подробную запись INFO-событий; ошибки и сбои пишутся всегда",
+                    checked = settings.debugModeEnabled,
+                    onCheckedChange = onDebugModeChange
+                )
+                Button(
+                    onClick = onOpenDebugLog,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("open_debug_log_button")
+                ) {
+                    Text(
+                        if (debugErrorCount > 0) "Открыть журнал ошибок ($debugErrorCount)"
+                        else "Открыть журнал отладки"
+                    )
+                }
+            }
+
             SettingsCard(title = "Оформление") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ThemeMode.entries.forEach { mode ->
@@ -478,10 +532,111 @@ fun SettingsScreen(
                     text = "• Поддерживаются ссылки dchub:// (411), adc:// (2780) и adcs:// (2781).\n" +
                         "• Режим «Авто» сам определяет UTF-8 или Windows-1251.\n" +
                         "• Импортируйте готовый Favorites.xml из FlylinkDC++ / ApexDC++.\n" +
-                        "• Команды в чате: /me <действие>, /raw <команда>, /clear, /reconnect.",
+                        "• BBCode в чате: [b], [i], [u], [s], [color=#hex], [size], [code], [quote], [url].\n" +
+                        "• Команды в чате: /me, /search <запрос>, /share, /raw, /clear, /reconnect, /help.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+
+            SettingsCard(title = "О приложении и обновления") {
+                Text(
+                    text = "BeeDC • v${BuildConfig.VERSION_NAME} (сборка ${BuildConfig.VERSION_CODE})",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Автор проекта: Rafa Центравой",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                OutlinedTextField(
+                    value = updateRepo,
+                    onValueChange = { updateRepo = it },
+                    label = { Text("GitHub репозиторий (owner/repo)") },
+                    placeholder = { Text("например, username/BeeDC") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("update_repo_input")
+                )
+                Button(
+                    onClick = { onCheckUpdates(updateRepo) },
+                    enabled = updateCheckResult !is UpdateCheckResult.Checking,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("check_updates_button")
+                ) {
+                    if (updateCheckResult is UpdateCheckResult.Checking) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Проверка обновлений…")
+                    } else {
+                        Text("Проверить обновления")
+                    }
+                }
+                when (updateCheckResult) {
+                    is UpdateCheckResult.UpToDate -> {
+                        Text(
+                            text = "У вас установлена актуальная версия (${updateCheckResult.currentVersion}).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = beeColors.online
+                        )
+                    }
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Доступна версия ${updateCheckResult.latestTag}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                if (updateCheckResult.notes.isNotBlank()) {
+                                    Text(
+                                        text = updateCheckResult.notes,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val target = updateCheckResult.apkDownloadUrl ?: updateCheckResult.releaseUrl
+                                        runCatching { uriHandler.openUri(target) }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                                ) {
+                                    Text(
+                                        if (updateCheckResult.apkDownloadUrl != null) "Скачать APK"
+                                        else "Открыть релиз на GitHub"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    is UpdateCheckResult.NeedsRepo -> {
+                        Text(
+                            text = updateCheckResult.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = beeColors.passive
+                        )
+                    }
+                    is UpdateCheckResult.Error -> {
+                        Text(
+                            text = updateCheckResult.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    else -> Unit
+                }
             }
 
             Spacer(modifier = Modifier.height(20.dp))

@@ -45,6 +45,9 @@ class HubSessionManager(
     private val _alerts = MutableSharedFlow<HubAlert>(extraBufferCapacity = 32)
     val alerts: SharedFlow<HubAlert> = _alerts.asSharedFlow()
 
+    private val _connectedEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val connectedEvents: SharedFlow<String> = _connectedEvents.asSharedFlow()
+
     val sessionSummaries: StateFlow<List<HubSessionSummary>> = _sessionsMap
         .flatMapLatest { map ->
             if (map.isEmpty()) flowOf(emptyList())
@@ -120,8 +123,10 @@ class HubSessionManager(
             sessionKey = key,
             shareCatalog = shareCatalog,
             onAlert = { _alerts.tryEmit(it) },
-            onConnectToMe = { hubKey, myNick, ip, port ->
-                transferManager.handleIncomingConnectToMe(hubKey, myNick, ip, port)
+            onHubConnected = { _, hubName -> _connectedEvents.tryEmit(hubName) },
+            onPassivePeerBlocked = { peerNick, reason -> transferManager.failQueuedForPeer(peerNick, reason) },
+            onConnectToMe = { hubKey, myNick, ip, port, preferredPeer, isAdc ->
+                transferManager.handleIncomingConnectToMe(hubKey, myNick, ip, port, preferredPeer, isAdc)
             }
         ).also { created ->
             _sessionsMap.update { it + (key to created) }
