@@ -1,0 +1,828 @@
+package com.example.protocol
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.nio.charset.Charset
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.X509TrustManager
+
+data class HubAlert(
+    val hubKey: String,
+    val hubName: String,
+    val sender: String,
+    val text: String,
+    val isPrivate: Boolean
+)
+
+class HubClient(
+    val sessionKey: String,
+    private val onAlert: (HubAlert) -> Unit = {},
+    private val onConnectToMe: (hubKey: String, myNick: String, ip: String, port: Int) -> Unit = { _, _, _, _ -> }
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val msgIdGen = AtomicLong(1L)
+    private val logIdGen = AtomicLong(1L)
+    private val manualDisconnect = AtomicBoolean(false)
+
+    private var socket: Socket? = null
+    private var outputStream: OutputStream? = null
+    private var readerJob: Job? = null
+    private var keepAliveJob: Job? = null
+    private var reconnectJob: Job? = null
+    private var currentConfig: HubConnectConfig? = null
+    private var activeCharset: Charset = Charset.forName(HubEncoding.CP1251.charsetName)
+    private val sendLock = Any()
+
+    // ADC session state
+    private var myAdcSid: String = ""
+    private val sidToNick = ConcurrentHashMap<String, String>()
+
+    private val usersMap = ConcurrentHashMap<String, HubUser>()
+    private val opSet = ConcurrentHashMap.newKeySet<String>()
+
+    private val _connectionState = MutableStateFlow<HubConnectionState>(HubConnectionState.Disconnected)
+    val connectionState: StateFlow<HubConnectionState> = _connectionState.asStateFlow()
+
+    private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
+    val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
+
+    private val _users = MutableStateFlow<List<HubUser>>(emptyList())
+    val users: StateFlow<List<HubUser>> = _users.asStateFlow()
+
+    private val _searchResults = MutableStateFlow<List<SearchResult>>(emptyList())
+    val searchResults: StateFlow<List<SearchResult>> = _searchResults.asStateFlow()
+
+    private val _rawLog = MutableStateFlow<List<RawLogEntry>>(emptyList())
+    val rawLog: StateFlow<List<RawLogEntry>> = _rawLog.asStateFlow()
+
+    private val _lastSearchQuery = MutableStateFlow("")
+    val lastSearchQuery: StateFlow<String> = _lastSearchQuery.asStateFlow()
+
+    private val _unreadPmPeers = MutableStateFlow<Set<String>>(emptySet())
+    val unreadPmPeers: StateFlow<Set<String>> = _unreadPmPeers.asStateFlow()
+
+    private val _protocol = MutableStateFlow(HubProtocol.NMDC)
+    val protocol: StateFlow<HubProtocol> = _protocol.asStateFlow()
+
+    fun connect(config: HubConnectConfig, attemptNumber: Int = 0) {
+        reconnectJob?.cancel()
+        reconnectJob = null
+        manualDisconnect.set(false)
+        disconnectInternal(silent = true)
+
+        currentConfig = config
+        _protocol.value = config.address.protocol
+        activeCharset = when (config.encoding) {
+            HubEncoding.AUTO, HubEncoding.UTF8 -> Charsets.UTF_8
+            HubEncoding.CP1251 -> runCatching { Charset.forName(config.encoding.charsetName) }
+                .getOrDefault(Charsets.UTF_8)
+        }
+
+        usersMap.clear()
+        opSet.clear()
+        sidToNick.clear()
+        myAdcSid = ""
+        _users.value = emptyList()
+        _unreadPmPeers.value = emptySet()
+
+        val attemptSuffix = if (attemptNumber > 0) " (попытка #${attemptNumber + 1})" else ""
+        appendSystemMessage("Подключение к ${config.address.dchubUri} [${config.address.protocol.label}]$attemptSuffix…")
+        _connectionState.value = HubConnectionState.Connecting(config.address, config.address.protocol.label)
+
+        readerJob = scope.launch {
+            try {
+                val sock = openSocket(config)
+                socket = sock
+                outputStream = sock.getOutputStream()
+
+                _connectionState.value = HubConnectionState.Connecting(config.address, "Рукопожатие")
+                appendLog(LogDirection.INFO, "Connected ${config.address.protocol.label} -> ${config.address.display}")
+
+                if (config.keepAlive) {
+                    startKeepAlive(config.address.protocol)
+                }
+
+                when (config.address.protocol) {
+                    HubProtocol.NMDC -> readNmdcLoop(sock.getInputStream(), config)
+                    HubProtocol.ADC, HubProtocol.ADCS -> {
+                        sendRaw(AdcProtocol.buildSupports())
+                        readAdcLoop(sock.getInputStream(), config)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val reason = e.message?.ifBlank { e.javaClass.simpleName } ?: "Ошибка сети"
+                appendLog(LogDirection.INFO, "Connection error: $reason")
+                appendSystemMessage("Ошибка подключения: $reason")
+                _connectionState.value = HubConnectionState.Error(reason, config.address)
+                closeSocketQuietly()
+                scheduleAutoReconnectIfNeeded(config, attemptNumber)
+            }
+        }
+    }
+
+    private fun openSocket(config: HubConnectConfig): Socket {
+        val rawSocket = Socket()
+        rawSocket.connect(InetSocketAddress(config.address.host, config.address.port), CONNECT_TIMEOUT_MS)
+        rawSocket.soTimeout = 0
+        rawSocket.tcpNoDelay = true
+        if (config.address.protocol != HubProtocol.ADCS) return rawSocket
+
+        val sslFactory = if (config.allowSelfSignedTls) {
+            createLenientTlsFactory()
+        } else {
+            SSLSocketFactory.getDefault() as SSLSocketFactory
+        }
+        val tlsSocket = sslFactory.createSocket(rawSocket, config.address.host, config.address.port, true) as SSLSocket
+        tlsSocket.startHandshake()
+        return tlsSocket
+    }
+
+    /**
+     * Used only when the user explicitly opts in to self-signed certificates for private LAN ADCS hubs.
+     */
+    private fun createLenientTlsFactory(): SSLSocketFactory {
+        val trustManager = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) = Unit
+            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) = Unit
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+        val ctx = SSLContext.getInstance("TLS")
+        ctx.init(null, arrayOf(trustManager), SecureRandom())
+        return ctx.socketFactory
+    }
+
+    private fun scheduleAutoReconnectIfNeeded(config: HubConnectConfig, previousAttempt: Int) {
+        if (!config.autoReconnect || manualDisconnect.get()) return
+        val delayMs = BACKOFF_SECONDS[previousAttempt.coerceAtMost(BACKOFF_SECONDS.lastIndex)] * 1000L
+        appendSystemMessage("Автопереподключение через ${delayMs / 1000L} сек…")
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            delay(delayMs)
+            if (!manualDisconnect.get()) {
+                connect(config, previousAttempt + 1)
+            }
+        }
+    }
+
+    fun disconnect(silent: Boolean = false) {
+        manualDisconnect.set(true)
+        reconnectJob?.cancel()
+        reconnectJob = null
+        disconnectInternal(silent)
+    }
+
+    private fun disconnectInternal(silent: Boolean) {
+        keepAliveJob?.cancel()
+        keepAliveJob = null
+        val activeJob = readerJob
+        readerJob = null
+        closeSocketQuietly()
+        activeJob?.cancel()
+
+        if (!silent && _connectionState.value !is HubConnectionState.Disconnected) {
+            appendSystemMessage("Отключено от хаба.")
+            appendLog(LogDirection.INFO, "Disconnected by user")
+        }
+        _connectionState.value = HubConnectionState.Disconnected
+    }
+
+    fun reconnectLast() {
+        val cfg = currentConfig ?: return
+        connect(cfg, attemptNumber = 0)
+    }
+
+    fun sendPublicMessage(text: String) {
+        val cfg = currentConfig ?: return
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+
+        when {
+            trimmed == "/clear" -> clearChat()
+            trimmed == "/reconnect" -> reconnectLast()
+            trimmed.startsWith("/raw ") -> {
+                val raw = trimmed.removePrefix("/raw ").trim()
+                if (raw.isNotEmpty()) {
+                    val framed = if (cfg.address.protocol == HubProtocol.NMDC) {
+                        if (raw.endsWith("|")) raw else "$raw|"
+                    } else {
+                        if (raw.endsWith("\n")) raw else "$raw\n"
+                    }
+                    sendRawAsync(framed)
+                }
+            }
+            cfg.address.protocol == HubProtocol.NMDC -> {
+                if (trimmed.startsWith("/me ")) {
+                    val action = trimmed.removePrefix("/me ").trim()
+                    if (action.isNotEmpty()) sendRawAsync(NmdcProtocol.buildActionChat(cfg.nick, action))
+                } else {
+                    sendRawAsync(NmdcProtocol.buildPublicChat(cfg.nick, trimmed))
+                }
+            }
+            else -> {
+                if (myAdcSid.isNotEmpty()) {
+                    val msg = if (trimmed.startsWith("/me ")) {
+                        "BMSG $myAdcSid ${AdcProtocol.escapeField(trimmed.removePrefix("/me ").trim())} ME1\n"
+                    } else {
+                        AdcProtocol.buildPublicChat(myAdcSid, trimmed)
+                    }
+                    sendRawAsync(msg)
+                }
+            }
+        }
+    }
+
+    fun sendPrivateMessage(peerNick: String, text: String) {
+        val cfg = currentConfig ?: return
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || peerNick.isBlank()) return
+
+        if (cfg.address.protocol == HubProtocol.NMDC) {
+            sendRawAsync(NmdcProtocol.buildPrivateMessage(peerNick, cfg.nick, trimmed))
+        } else {
+            val targetSid = sidToNick.entries.firstOrNull { it.value.equals(peerNick, ignoreCase = true) }?.key
+            if (targetSid != null && myAdcSid.isNotEmpty()) {
+                sendRawAsync(AdcProtocol.buildPrivateMessage(myAdcSid, targetSid, trimmed))
+            } else {
+                appendSystemMessage("Не найден ADC SID для $peerNick.")
+                return
+            }
+        }
+
+        appendMessage(
+            ChatMessage(
+                id = msgIdGen.getAndIncrement(),
+                timestampMillis = System.currentTimeMillis(),
+                sender = cfg.nick,
+                text = trimmed,
+                kind = ChatKind.PRIVATE,
+                peerNick = peerNick,
+                isOutgoing = true
+            )
+        )
+    }
+
+    fun sendSearch(query: String, fileType: SearchFileType, minSizeMb: Long) {
+        val cfg = currentConfig ?: return
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+
+        _searchResults.value = emptyList()
+        _lastSearchQuery.value = trimmed
+        val minBytes = minSizeMb.coerceAtLeast(0L) * 1024L * 1024L
+
+        val cmd = if (cfg.address.protocol == HubProtocol.NMDC) {
+            NmdcProtocol.buildSearch(
+                query = trimmed,
+                fileType = fileType,
+                minSizeBytes = minBytes,
+                mode = cfg.connectionMode,
+                myNick = cfg.nick,
+                activeIp = cfg.activeIp,
+                activePort = cfg.activePort
+            )
+        } else {
+            if (myAdcSid.isEmpty()) return
+            AdcProtocol.buildSearch(myAdcSid, trimmed, fileType, minBytes)
+        }
+        sendRawAsync(cmd)
+        appendLog(LogDirection.INFO, "Search dispatched: \"$trimmed\" (${fileType.label})")
+    }
+
+    fun requestRevConnect(remoteNick: String) {
+        val cfg = currentConfig ?: return
+        if (cfg.address.protocol == HubProtocol.NMDC) {
+            sendRawAsync(NmdcProtocol.buildRevConnectToMe(cfg.nick, remoteNick))
+            appendSystemMessage("Запрошено соединение с $remoteNick (\$RevConnectToMe).")
+        } else {
+            appendSystemMessage("Обратное C2C-соединение для $remoteNick доступно в NMDC-хабах.")
+        }
+    }
+
+    fun clearUnreadPm(peerNick: String) {
+        _unreadPmPeers.update { it - peerNick }
+    }
+
+    fun clearChat() {
+        _messages.value = emptyList()
+    }
+
+    fun clearRawLog() {
+        _rawLog.value = emptyList()
+    }
+
+    fun clearSearchResults() {
+        _searchResults.value = emptyList()
+    }
+
+    fun updateAutoReconnectSetting(enabled: Boolean) {
+        currentConfig = currentConfig?.copy(autoReconnect = enabled)
+    }
+
+    private fun startKeepAlive(protocol: HubProtocol) {
+        keepAliveJob?.cancel()
+        keepAliveJob = scope.launch {
+            while (isActive) {
+                delay(KEEP_ALIVE_MS)
+                sendRaw(if (protocol == HubProtocol.NMDC) "|" else "\n")
+            }
+        }
+    }
+
+    private suspend fun readNmdcLoop(input: InputStream, config: HubConnectConfig) {
+        val buffer = ByteArray(4096)
+        val commandBuf = ByteArrayOutputStream(512)
+        var sentHelloMyInfo = false
+
+        while (isSocketLoopActive()) {
+            val bytesRead = withContext(Dispatchers.IO) { input.read(buffer) }
+            if (bytesRead == -1) {
+                handleRemoteClose(config)
+                break
+            }
+
+            for (i in 0 until bytesRead) {
+                val b = buffer[i].toInt() and 0xFF
+                if (b == '|'.code) {
+                    val bytes = commandBuf.toByteArray()
+                    commandBuf.reset()
+                    if (bytes.isNotEmpty()) {
+                        val rawLine = if (config.encoding == HubEncoding.AUTO) {
+                            AdcProtocol.decodeAutoBytes(bytes)
+                        } else {
+                            String(bytes, activeCharset)
+                        }
+                        appendLog(LogDirection.IN, rawLine)
+                        val event = NmdcProtocol.parseLine(rawLine)
+                        if (event != null) {
+                            sentHelloMyInfo = handleNmdcEvent(event, config, sentHelloMyInfo)
+                        }
+                    }
+                } else if (commandBuf.size() < MAX_COMMAND_BYTES) {
+                    commandBuf.write(b)
+                }
+            }
+        }
+    }
+
+    private suspend fun readAdcLoop(input: InputStream, config: HubConnectConfig) {
+        val buffer = ByteArray(4096)
+        val lineBuf = ByteArrayOutputStream(512)
+
+        while (isSocketLoopActive()) {
+            val bytesRead = withContext(Dispatchers.IO) { input.read(buffer) }
+            if (bytesRead == -1) {
+                handleRemoteClose(config)
+                break
+            }
+
+            for (i in 0 until bytesRead) {
+                val b = buffer[i].toInt() and 0xFF
+                if (b == '\n'.code) {
+                    val rawLine = lineBuf.toString("UTF-8")
+                    lineBuf.reset()
+                    if (rawLine.isNotBlank()) {
+                        appendLog(LogDirection.IN, rawLine)
+                        AdcProtocol.parseLine(rawLine)?.let { handleAdcEvent(it, config) }
+                    }
+                } else if (lineBuf.size() < MAX_COMMAND_BYTES) {
+                    lineBuf.write(b)
+                }
+            }
+        }
+    }
+
+    private fun handleRemoteClose(config: HubConnectConfig) {
+        appendSystemMessage("Хаб закрыл соединение.")
+        appendLog(LogDirection.INFO, "EOF from remote hub")
+        if (_connectionState.value !is HubConnectionState.Disconnected) {
+            _connectionState.value = HubConnectionState.Error("Соединение закрыто хабом", config.address)
+        }
+        closeSocketQuietly()
+        scheduleAutoReconnectIfNeeded(config, previousAttempt = 0)
+    }
+
+    private fun handleAdcEvent(event: AdcProtocol.AdcEvent, config: HubConnectConfig) {
+        when (event) {
+            is AdcProtocol.AdcEvent.Supports -> {
+                appendLog(LogDirection.INFO, "ADC supports: ${event.features.joinToString(", ")}")
+            }
+            is AdcProtocol.AdcEvent.AssignSid -> {
+                myAdcSid = event.sid
+                val (pid, cid) = AdcProtocol.generatePidAndCid("${config.nick}@${config.address.host}")
+                sendRaw(
+                    AdcProtocol.buildIdentify(
+                        sid = myAdcSid,
+                        cid = cid,
+                        pid = pid,
+                        nick = config.nick,
+                        description = config.description,
+                        shareBytes = config.shareBytes,
+                        email = config.email,
+                        mode = config.connectionMode
+                    )
+                )
+                _connectionState.value = HubConnectionState.Connected(
+                    address = config.address,
+                    hubName = config.hubDisplayName.ifBlank { config.address.display },
+                    nick = config.nick,
+                    encoding = HubEncoding.UTF8
+                )
+                appendSystemMessage("Вход в ADC выполнен как ${config.nick} (SID: $myAdcSid).")
+            }
+            is AdcProtocol.AdcEvent.HubInfo -> {
+                _connectionState.update { current ->
+                    if (current is HubConnectionState.Connected) {
+                        current.copy(
+                            hubName = event.name.ifBlank { current.hubName },
+                            hubTopic = event.topic.ifBlank { current.hubTopic }
+                        )
+                    } else current
+                }
+                if (event.topic.isNotBlank()) appendSystemMessage("Тема хаба: ${event.topic}")
+            }
+            is AdcProtocol.AdcEvent.UserInfo -> {
+                val nick = event.fields["NI"]?.let(AdcProtocol::unescapeField) ?: sidToNick[event.sid] ?: return
+                sidToNick[event.sid] = nick
+                val ct = event.fields["CT"]?.toIntOrNull() ?: 0
+                val isOp = (ct and 0x04) != 0 || (ct and 0x08) != 0 || (ct and 0x10) != 0
+                val share = event.fields["SS"]?.toLongOrNull() ?: usersMap[nick]?.shareBytes ?: 0L
+                val desc = event.fields["DE"]?.let(AdcProtocol::unescapeField) ?: usersMap[nick]?.description.orEmpty()
+                val ve = event.fields["VE"]?.let(AdcProtocol::unescapeField) ?: usersMap[nick]?.tag.orEmpty()
+                val em = event.fields["EM"]?.let(AdcProtocol::unescapeField) ?: usersMap[nick]?.email.orEmpty()
+                usersMap[nick] = HubUser(
+                    nick = nick,
+                    description = desc,
+                    tag = ve,
+                    email = em,
+                    shareBytes = share,
+                    isOperator = isOp || (nick in opSet)
+                )
+                if (isOp) opSet.add(nick)
+                publishUsers()
+            }
+            is AdcProtocol.AdcEvent.UserQuit -> {
+                val nick = sidToNick.remove(event.sid) ?: return
+                usersMap.remove(nick)
+                opSet.remove(nick)
+                publishUsers()
+            }
+            is AdcProtocol.AdcEvent.PublicMessage -> {
+                val sender = sidToNick[event.fromSid] ?: event.fromSid
+                appendMessage(
+                    ChatMessage(
+                        id = msgIdGen.getAndIncrement(),
+                        timestampMillis = System.currentTimeMillis(),
+                        sender = sender,
+                        text = event.text,
+                        kind = if (event.isAction) ChatKind.ACTION else ChatKind.PUBLIC,
+                        isFromOperator = sender in opSet,
+                        isOutgoing = sender.equals(config.nick, ignoreCase = true)
+                    )
+                )
+                maybeNotifyMention(sender, event.text, config)
+            }
+            is AdcProtocol.AdcEvent.PrivateMessage -> {
+                val sender = sidToNick[event.fromSid] ?: event.fromSid
+                appendMessage(
+                    ChatMessage(
+                        id = msgIdGen.getAndIncrement(),
+                        timestampMillis = System.currentTimeMillis(),
+                        sender = sender,
+                        text = event.text,
+                        kind = ChatKind.PRIVATE,
+                        peerNick = sender,
+                        isFromOperator = sender in opSet
+                    )
+                )
+                _unreadPmPeers.update { it + sender }
+                onAlert(HubAlert(sessionKey, currentHubName(config), sender, event.text, isPrivate = true))
+            }
+            is AdcProtocol.AdcEvent.SearchResultEvent -> {
+                val owner = sidToNick[event.fromSid] ?: event.fromSid
+                val mapped = event.result.copy(ownerNick = owner, hubName = currentHubName(config))
+                _searchResults.update { if (it.size >= MAX_SEARCH_RESULTS) it else it + mapped }
+            }
+            is AdcProtocol.AdcEvent.PasswordRequired -> {
+                appendSystemMessage("ADC-хаб требует пароль для ника ${config.nick}.")
+            }
+            is AdcProtocol.AdcEvent.Status -> {
+                if (event.message.isNotBlank()) {
+                    appendSystemMessage("[${event.code}] ${event.message}")
+                }
+            }
+        }
+    }
+
+    private fun handleNmdcEvent(
+        event: NmdcEvent,
+        config: HubConnectConfig,
+        alreadySentMyInfo: Boolean
+    ): Boolean {
+        var sentMyInfo = alreadySentMyInfo
+        when (event) {
+            is NmdcEvent.Lock -> {
+                if (event.lock.startsWith("EXTENDEDPROTOCOL")) {
+                    sendRaw(NmdcProtocol.buildSupports())
+                }
+                sendRaw(NmdcProtocol.buildKey(event.lock))
+                sendRaw(NmdcProtocol.buildValidateNick(config.nick))
+                _connectionState.value = HubConnectionState.Connecting(config.address, "Авторизация")
+            }
+            is NmdcEvent.Supports -> {
+                appendLog(LogDirection.INFO, "Hub supports: ${event.features.joinToString(", ")}")
+            }
+            is NmdcEvent.HubName -> {
+                _connectionState.update { current ->
+                    when (current) {
+                        is HubConnectionState.Connected -> current.copy(hubName = event.name)
+                        else -> HubConnectionState.Connected(
+                            address = config.address,
+                            hubName = event.name,
+                            nick = config.nick,
+                            encoding = config.encoding
+                        )
+                    }
+                }
+            }
+            is NmdcEvent.HubTopic -> {
+                _connectionState.update { current ->
+                    if (current is HubConnectionState.Connected) current.copy(hubTopic = event.topic) else current
+                }
+                if (event.topic.isNotBlank()) appendSystemMessage("Тема хаба: ${event.topic}")
+            }
+            is NmdcEvent.GetPass -> {
+                if (config.password.isNotEmpty()) {
+                    sendRaw(NmdcProtocol.buildPassword(config.password))
+                } else {
+                    appendSystemMessage("Хаб требует пароль для ника ${config.nick}.")
+                }
+            }
+            is NmdcEvent.BadPass -> {
+                appendSystemMessage("Неверный пароль для ника ${config.nick}.")
+                _connectionState.value = HubConnectionState.Error("Неверный пароль", config.address)
+            }
+            is NmdcEvent.ValidateDenied -> {
+                appendSystemMessage("Ник ${config.nick} занят или отклонён хабом.")
+                _connectionState.value = HubConnectionState.Error("Ник занят или отклонён", config.address)
+            }
+            is NmdcEvent.LogedIn -> appendSystemMessage("Вход как зарегистрированный пользователь.")
+            is NmdcEvent.ForceMove -> appendSystemMessage("Хаб предлагает перейти на ${event.target}")
+            is NmdcEvent.Hello -> {
+                if (event.nick.equals(config.nick, ignoreCase = true) && !sentMyInfo) {
+                    sendRaw(NmdcProtocol.buildVersion())
+                    sendRaw(
+                        NmdcProtocol.buildMyInfo(
+                            nick = config.nick,
+                            description = config.description,
+                            connectionSpeed = config.connectionSpeed,
+                            email = config.email,
+                            shareBytes = config.shareBytes,
+                            mode = config.connectionMode
+                        )
+                    )
+                    sendRaw(NmdcProtocol.buildGetNickList())
+                    sentMyInfo = true
+                    _connectionState.update { current ->
+                        if (current is HubConnectionState.Connected) current
+                        else HubConnectionState.Connected(
+                            address = config.address,
+                            hubName = config.hubDisplayName.ifBlank { config.address.display },
+                            nick = config.nick,
+                            encoding = config.encoding
+                        )
+                    }
+                    appendSystemMessage("Вход выполнен как ${config.nick}.")
+                } else {
+                    usersMap.putIfAbsent(event.nick, HubUser(nick = event.nick, isOperator = event.nick in opSet))
+                    publishUsers()
+                }
+            }
+            is NmdcEvent.NickList -> {
+                event.nicks.forEach { nick ->
+                    usersMap.putIfAbsent(nick, HubUser(nick = nick, isOperator = nick in opSet))
+                }
+                publishUsers()
+            }
+            is NmdcEvent.OpList -> {
+                opSet.clear()
+                opSet.addAll(event.nicks)
+                event.nicks.forEach { nick ->
+                    val existing = usersMap[nick]
+                    usersMap[nick] = (existing ?: HubUser(nick = nick)).copy(isOperator = true)
+                }
+                usersMap.keys.forEach { nick ->
+                    if (nick !in opSet) {
+                        usersMap[nick]?.let { if (it.isOperator) usersMap[nick] = it.copy(isOperator = false) }
+                    }
+                }
+                publishUsers()
+            }
+            is NmdcEvent.Quit -> {
+                usersMap.remove(event.nick)
+                opSet.remove(event.nick)
+                publishUsers()
+            }
+            is NmdcEvent.UserIp -> {
+                event.entries.forEach { (nick, ip) ->
+                    val existing = usersMap[nick] ?: HubUser(nick = nick, isOperator = nick in opSet)
+                    usersMap[nick] = existing.copy(ip = ip)
+                }
+                publishUsers()
+            }
+            is NmdcEvent.MyInfo -> {
+                val existing = usersMap[event.user.nick]
+                usersMap[event.user.nick] = event.user.copy(
+                    ip = existing?.ip.orEmpty(),
+                    isOperator = event.user.nick in opSet
+                )
+                publishUsers()
+            }
+            is NmdcEvent.PublicChat -> {
+                appendMessage(
+                    ChatMessage(
+                        id = msgIdGen.getAndIncrement(),
+                        timestampMillis = System.currentTimeMillis(),
+                        sender = event.sender,
+                        text = event.message,
+                        kind = ChatKind.PUBLIC,
+                        isFromOperator = event.sender in opSet,
+                        isOutgoing = event.sender.equals(config.nick, ignoreCase = true)
+                    )
+                )
+                maybeNotifyMention(event.sender, event.message, config)
+            }
+            is NmdcEvent.ActionChat -> {
+                appendMessage(
+                    ChatMessage(
+                        id = msgIdGen.getAndIncrement(),
+                        timestampMillis = System.currentTimeMillis(),
+                        sender = event.sender,
+                        text = event.action,
+                        kind = ChatKind.ACTION,
+                        isFromOperator = event.sender in opSet
+                    )
+                )
+            }
+            is NmdcEvent.PrivateMessage -> {
+                appendMessage(
+                    ChatMessage(
+                        id = msgIdGen.getAndIncrement(),
+                        timestampMillis = System.currentTimeMillis(),
+                        sender = event.sender,
+                        text = event.message,
+                        kind = ChatKind.PRIVATE,
+                        peerNick = event.sender,
+                        isFromOperator = event.sender in opSet
+                    )
+                )
+                _unreadPmPeers.update { it + event.sender }
+                onAlert(HubAlert(sessionKey, currentHubName(config), event.sender, event.message, isPrivate = true))
+            }
+            is NmdcEvent.SearchResponse -> {
+                _searchResults.update { list ->
+                    if (list.size >= MAX_SEARCH_RESULTS) list else list + event.result
+                }
+            }
+            is NmdcEvent.RevConnectToMe -> {
+                appendLog(LogDirection.INFO, "Peer ${event.remoteNick} requested reverse connect")
+            }
+            is NmdcEvent.ConnectToMe -> {
+                appendLog(LogDirection.INFO, "ConnectToMe -> ${event.ip}:${event.port}")
+                onConnectToMe(sessionKey, config.nick, event.ip, event.port)
+            }
+            is NmdcEvent.StatusMessage -> {
+                appendMessage(
+                    ChatMessage(
+                        id = msgIdGen.getAndIncrement(),
+                        timestampMillis = System.currentTimeMillis(),
+                        sender = "Хаб",
+                        text = event.text,
+                        kind = ChatKind.MOTD
+                    )
+                )
+            }
+        }
+        return sentMyInfo
+    }
+
+    private fun maybeNotifyMention(sender: String, text: String, config: HubConnectConfig) {
+        if (sender.equals(config.nick, ignoreCase = true)) return
+        if (config.nick.length >= 3 && text.contains(config.nick, ignoreCase = true)) {
+            onAlert(HubAlert(sessionKey, currentHubName(config), sender, text, isPrivate = false))
+        }
+    }
+
+    private fun currentHubName(config: HubConnectConfig): String =
+        (_connectionState.value as? HubConnectionState.Connected)?.hubName
+            ?: config.hubDisplayName.ifBlank { config.address.display }
+
+    private fun isSocketLoopActive(): Boolean {
+        val sock = socket ?: return false
+        return !sock.isClosed && readerJob?.isActive == true
+    }
+
+    private fun sendRawAsync(command: String) {
+        scope.launch { sendRaw(command) }
+    }
+
+    private fun sendRaw(command: String) {
+        val out = outputStream ?: return
+        try {
+            val bytes = command.toByteArray(activeCharset)
+            synchronized(sendLock) {
+                out.write(bytes)
+                out.flush()
+            }
+            val clean = command.trimEnd('|', '\n')
+            if (clean.isNotEmpty()) {
+                val redacted = if (clean.startsWith("\$MyPass ") || clean.startsWith("HPAS ")) {
+                    "${clean.substringBefore(' ')} ••••••"
+                } else clean
+                appendLog(LogDirection.OUT, redacted)
+            }
+        } catch (e: Exception) {
+            appendLog(LogDirection.INFO, "Write failed: ${e.message}")
+        }
+    }
+
+    private fun closeSocketQuietly() {
+        runCatching { outputStream?.close() }
+        outputStream = null
+        runCatching { socket?.close() }
+        socket = null
+    }
+
+    private fun publishUsers() {
+        val sorted = usersMap.values.sortedWith(
+            compareByDescending<HubUser> { it.isOperator }.thenBy { it.nick.lowercase() }
+        )
+        _users.value = sorted
+    }
+
+    private fun appendSystemMessage(text: String) {
+        appendMessage(
+            ChatMessage(
+                id = msgIdGen.getAndIncrement(),
+                timestampMillis = System.currentTimeMillis(),
+                sender = "BeeDC",
+                text = text,
+                kind = ChatKind.SYSTEM
+            )
+        )
+    }
+
+    private fun appendMessage(msg: ChatMessage) {
+        _messages.update { current ->
+            val next = current + msg
+            if (next.size > MAX_MESSAGES) next.takeLast(MAX_MESSAGES) else next
+        }
+    }
+
+    private fun appendLog(direction: LogDirection, line: String) {
+        val entry = RawLogEntry(
+            id = logIdGen.getAndIncrement(),
+            timestampMillis = System.currentTimeMillis(),
+            direction = direction,
+            line = line
+        )
+        _rawLog.update { current ->
+            val next = current + entry
+            if (next.size > MAX_RAW_LOG) next.takeLast(MAX_RAW_LOG) else next
+        }
+    }
+
+    companion object {
+        private const val CONNECT_TIMEOUT_MS = 10_000
+        private const val KEEP_ALIVE_MS = 60_000L
+        private const val MAX_COMMAND_BYTES = 131_072
+        private const val MAX_MESSAGES = 600
+        private const val MAX_RAW_LOG = 300
+        private const val MAX_SEARCH_RESULTS = 250
+        private val BACKOFF_SECONDS = longArrayOf(3L, 6L, 12L, 24L, 45L)
+    }
+}

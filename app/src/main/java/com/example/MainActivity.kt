@@ -1,0 +1,450 @@
+package com.example
+
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.protocol.SearchFileType
+import com.example.protocol.TransferStatus
+import com.example.ui.BeeDcViewModel
+import com.example.ui.screens.ChatScreen
+import com.example.ui.screens.HubsScreen
+import com.example.ui.screens.SearchScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.TransfersScreen
+import com.example.ui.screens.UsersScreen
+import com.example.ui.theme.BeeDcTheme
+
+const val ROUTE_HUBS = "hubs"
+const val ROUTE_CHAT = "chat"
+const val ROUTE_USERS = "users"
+const val ROUTE_SEARCH = "search"
+const val ROUTE_SETTINGS = "settings"
+const val ROUTE_TRANSFERS = "transfers"
+
+private data class BeeDestination(
+    val route: String,
+    val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+)
+
+private val BeeDestinations = listOf(
+    BeeDestination(ROUTE_HUBS, R.string.nav_hubs, Icons.Rounded.Hub, Icons.Outlined.Hub),
+    BeeDestination(ROUTE_CHAT, R.string.nav_chat, Icons.AutoMirrored.Rounded.Chat, Icons.AutoMirrored.Outlined.Chat),
+    BeeDestination(ROUTE_USERS, R.string.nav_users, Icons.Rounded.Groups, Icons.Outlined.Groups),
+    BeeDestination(ROUTE_SEARCH, R.string.nav_search, Icons.Rounded.Search, Icons.Outlined.Search),
+    BeeDestination(ROUTE_SETTINGS, R.string.nav_settings, Icons.Rounded.Settings, Icons.Outlined.Settings),
+)
+
+class MainActivity : ComponentActivity() {
+    private val viewModel: BeeDcViewModel by viewModels {
+        val app = application as BeeDcApplication
+        BeeDcViewModel.Factory(
+            hubRepository = app.hubRepository,
+            clientPreferences = app.clientPreferences,
+            sessionManager = app.sessionManager,
+            transferManager = app.transferManager
+        )
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        handleIntentUri(intent)
+
+        setContent {
+            val settings by viewModel.settings.collectAsStateWithLifecycle()
+            BeeDcTheme(themeMode = settings.themeMode) {
+                BeeDcAppRoot(viewModel = viewModel)
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIntentUri(intent)
+    }
+
+    private fun handleIntentUri(intent: Intent?) {
+        val data = intent?.dataString ?: return
+        if (data.startsWith("dchub://", ignoreCase = true) ||
+            data.startsWith("adc://", ignoreCase = true) ||
+            data.startsWith("adcs://", ignoreCase = true)
+        ) {
+            viewModel.handleIncomingHubUri(data)
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+@Composable
+private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route ?: ROUTE_HUBS
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val favoriteHubs by viewModel.favoriteHubs.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val sessions by viewModel.sessions.collectAsStateWithLifecycle()
+    val activeSessionKey by viewModel.activeSessionKey.collectAsStateWithLifecycle()
+    val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+    val messages by viewModel.messages.collectAsStateWithLifecycle()
+    val users by viewModel.users.collectAsStateWithLifecycle()
+    val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
+    val rawLog by viewModel.rawLog.collectAsStateWithLifecycle()
+    val selectedCity by viewModel.selectedCity.collectAsStateWithLifecycle()
+    val quickAddress by viewModel.quickAddressInput.collectAsStateWithLifecycle()
+    val activeChatTab by viewModel.activeChatTab.collectAsStateWithLifecycle()
+    val activePmPeer by viewModel.activePmPeer.collectAsStateWithLifecycle()
+    val unreadPmPeers by viewModel.unreadPmPeers.collectAsStateWithLifecycle()
+    val userFilter by viewModel.userFilter.collectAsStateWithLifecycle()
+    val userSort by viewModel.userSort.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val lastSearchQuery by viewModel.lastSearchQuery.collectAsStateWithLifecycle()
+    val searchFileType by viewModel.searchFileType.collectAsStateWithLifecycle()
+    val searchMinSizeMb by viewModel.searchMinSizeMb.collectAsStateWithLifecycle()
+    val groupByTth by viewModel.groupSearchByTth.collectAsStateWithLifecycle()
+    val searchAllHubs by viewModel.searchAllHubs.collectAsStateWithLifecycle()
+    val transfers by viewModel.transfers.collectAsStateWithLifecycle()
+    val isIndexingShare by viewModel.isIndexingShare.collectAsStateWithLifecycle()
+
+    val activeTransferCount = transfers.count {
+        it.status == TransferStatus.QUEUED ||
+            it.status == TransferStatus.CONNECTING ||
+            it.status == TransferStatus.DOWNLOADING
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.snackbarEvents.collect { msg -> snackbarHostState.showSnackbar(msg) }
+    }
+
+    val navigateTo: (String) -> Unit = { route ->
+        if (currentRoute != route) {
+            navController.navigate(route) {
+                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
+    val bgBrush = Brush.verticalGradient(
+        colors = listOf(
+            MaterialTheme.colorScheme.background,
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        )
+    )
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(bgBrush)) {
+        val useRail = maxWidth >= 600.dp
+
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            bottomBar = {
+                if (!useRail && currentRoute != ROUTE_TRANSFERS) {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        tonalElevation = 2.dp
+                    ) {
+                        BeeDestinations.forEach { dest ->
+                            val selected = currentRoute == dest.route
+                            val badgeCount = if (dest.route == ROUTE_CHAT) {
+                                sessions.sumOf { it.unreadPmCount }
+                            } else 0
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { navigateTo(dest.route) },
+                                icon = {
+                                    BadgedBox(
+                                        badge = {
+                                            if (badgeCount > 0) Badge { Text(badgeCount.toString()) }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                            contentDescription = stringResource(dest.labelRes)
+                                        )
+                                    }
+                                },
+                                label = { Text(stringResource(dest.labelRes)) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                ),
+                                modifier = Modifier.testTag("nav_${dest.route}")
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                if (useRail) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding()
+                    ) {
+                        BeeDestinations.forEach { dest ->
+                            val selected = currentRoute == dest.route
+                            val badgeCount = if (dest.route == ROUTE_CHAT) sessions.sumOf { it.unreadPmCount } else 0
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { navigateTo(dest.route) },
+                                icon = {
+                                    BadgedBox(
+                                        badge = {
+                                            if (badgeCount > 0) Badge { Text(badgeCount.toString()) }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                            contentDescription = stringResource(dest.labelRes)
+                                        )
+                                    }
+                                },
+                                label = { Text(stringResource(dest.labelRes)) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                ),
+                                modifier = Modifier.testTag("rail_${dest.route}")
+                            )
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    NavHost(navController = navController, startDestination = ROUTE_HUBS) {
+                        composable(ROUTE_HUBS) {
+                            HubsScreen(
+                                favoriteHubs = favoriteHubs,
+                                sessions = sessions,
+                                activeSessionKey = activeSessionKey,
+                                transferBadgeCount = activeTransferCount,
+                                selectedCity = selectedCity,
+                                quickAddress = quickAddress,
+                                connectionState = connectionState,
+                                userCount = users.size,
+                                defaultEncoding = settings.defaultEncoding,
+                                onCitySelected = viewModel::setSelectedCity,
+                                onQuickAddressChange = viewModel::setQuickAddressInput,
+                                onQuickConnect = {
+                                    if (viewModel.connectQuick()) navigateTo(ROUTE_CHAT)
+                                },
+                                onConnectFavorite = { hub ->
+                                    if (viewModel.connectToFavorite(hub)) navigateTo(ROUTE_CHAT)
+                                },
+                                onSelectSession = viewModel::selectSession,
+                                onCloseSession = viewModel::closeSession,
+                                onDisconnect = viewModel::disconnect,
+                                onOpenChat = { navigateTo(ROUTE_CHAT) },
+                                onOpenTransfers = { navController.navigate(ROUTE_TRANSFERS) },
+                                onImportHubs = viewModel::importHubsContent,
+                                onExportJsonProvider = viewModel::exportHubsJson,
+                                onExportXmlProvider = viewModel::exportHubsXml,
+                                onToast = viewModel::emitToast,
+                                onSaveHub = viewModel::saveFavoriteHub,
+                                onDeleteHub = viewModel::deleteFavoriteHub
+                            )
+                        }
+
+                        composable(ROUTE_CHAT) {
+                            ChatScreen(
+                                sessions = sessions,
+                                activeSessionKey = activeSessionKey,
+                                connectionState = connectionState,
+                                messages = messages,
+                                rawLog = rawLog,
+                                activeTab = activeChatTab,
+                                activePmPeer = activePmPeer,
+                                unreadPmPeers = unreadPmPeers,
+                                onSelectSession = viewModel::selectSession,
+                                onCloseSession = viewModel::closeSession,
+                                onTabChange = viewModel::setActiveChatTab,
+                                onSelectPmPeer = viewModel::openPrivateChat,
+                                onSendMessage = viewModel::sendChatMessage,
+                                onClearChat = viewModel::clearChat,
+                                onClearRawLog = viewModel::clearRawLog,
+                                onReconnect = viewModel::reconnect,
+                                onHubLinkClick = { url ->
+                                    viewModel.handleIncomingHubUri(url)
+                                    if (viewModel.connectQuick(url)) {
+                                        viewModel.emitToast("Подключение к $url")
+                                    }
+                                },
+                                onMagnetLinkClick = { magnet ->
+                                    clipboard.setText(AnnotatedString(magnet))
+                                    val tth = Regex("urn:tree:tiger:([A-Z2-7]+)", RegexOption.IGNORE_CASE)
+                                        .find(magnet)?.groupValues?.getOrNull(1)
+                                    if (tth != null) {
+                                        viewModel.emitToast("Magnet скопирован • поиск TTH")
+                                        viewModel.runSearch(customQuery = tth, customType = SearchFileType.TTH)
+                                        navigateTo(ROUTE_SEARCH)
+                                    } else {
+                                        viewModel.emitToast("Magnet-ссылка скопирована")
+                                    }
+                                },
+                                onGoToHubs = { navigateTo(ROUTE_HUBS) }
+                            )
+                        }
+
+                        composable(ROUTE_USERS) {
+                            UsersScreen(
+                                sessions = sessions,
+                                activeSessionKey = activeSessionKey,
+                                connectionState = connectionState,
+                                users = users,
+                                filterQuery = userFilter,
+                                sortMode = userSort,
+                                onSelectSession = viewModel::selectSession,
+                                onCloseSession = viewModel::closeSession,
+                                onFilterChange = viewModel::setUserFilter,
+                                onSortChange = viewModel::setUserSort,
+                                onOpenPrivateChat = { nick ->
+                                    viewModel.openPrivateChat(nick)
+                                    navigateTo(ROUTE_CHAT)
+                                },
+                                onRequestFileList = { nick ->
+                                    viewModel.enqueueFileList(nick)
+                                    navController.navigate(ROUTE_TRANSFERS)
+                                },
+                                onGoToHubs = { navigateTo(ROUTE_HUBS) }
+                            )
+                        }
+
+                        composable(ROUTE_SEARCH) {
+                            SearchScreen(
+                                sessions = sessions,
+                                activeSessionKey = activeSessionKey,
+                                connectionState = connectionState,
+                                query = searchQuery,
+                                lastQuery = lastSearchQuery,
+                                fileType = searchFileType,
+                                minSizeMb = searchMinSizeMb,
+                                groupByTth = groupByTth,
+                                searchAllHubs = searchAllHubs,
+                                searchHistory = settings.searchHistory,
+                                transferBadgeCount = activeTransferCount,
+                                results = searchResults,
+                                onSelectSession = viewModel::selectSession,
+                                onCloseSession = viewModel::closeSession,
+                                onQueryChange = viewModel::setSearchQuery,
+                                onFileTypeChange = viewModel::setSearchFileType,
+                                onMinSizeChange = viewModel::setSearchMinSizeMb,
+                                onGroupByTthChange = viewModel::setGroupSearchByTth,
+                                onSearchAllHubsChange = viewModel::setSearchAllHubs,
+                                onRunSearch = { q -> viewModel.runSearch(customQuery = q) },
+                                onClearHistory = viewModel::clearSearchHistory,
+                                onClearResults = viewModel::clearSearchResults,
+                                onEnqueueDownload = { item ->
+                                    viewModel.enqueueSearchDownload(item)
+                                },
+                                onOpenTransfers = { navController.navigate(ROUTE_TRANSFERS) },
+                                onCopyFeedback = viewModel::emitToast,
+                                onGoToHubs = { navigateTo(ROUTE_HUBS) }
+                            )
+                        }
+
+                        composable(ROUTE_SETTINGS) {
+                            SettingsScreen(
+                                settings = settings,
+                                isIndexingShare = isIndexingShare,
+                                onSaveProfile = viewModel::updateProfileSettings,
+                                onModeChange = viewModel::updateConnectionMode,
+                                onSaveActiveEndpoint = viewModel::updateActiveEndpoint,
+                                onDefaultEncodingChange = viewModel::updateDefaultEncoding,
+                                onThemeModeChange = viewModel::updateThemeMode,
+                                onKeepAliveChange = viewModel::updateKeepAlive,
+                                onAutoReconnectChange = viewModel::updateAutoReconnect,
+                                onBackgroundServiceChange = { enabled ->
+                                    viewModel.updateBackgroundService(context, enabled)
+                                },
+                                onAllowSelfSignedTlsChange = viewModel::updateAllowSelfSignedTls,
+                                onPickShareFolder = { uri -> viewModel.indexShareFolder(context, uri) },
+                                onClearShareIndex = viewModel::clearShareIndex
+                            )
+                        }
+
+                        composable(ROUTE_TRANSFERS) {
+                            TransfersScreen(
+                                transfers = transfers,
+                                onBack = { navController.popBackStack() },
+                                onCancel = viewModel::cancelTransfer,
+                                onRetry = viewModel::retryTransfer,
+                                onRemove = viewModel::removeTransfer,
+                                onClearCompleted = viewModel::clearCompletedTransfers
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

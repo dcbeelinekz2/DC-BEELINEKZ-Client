@@ -1,0 +1,574 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.protocol.ChatKind
+import com.example.protocol.ChatMessage
+import com.example.protocol.HubConnectionState
+import com.example.protocol.HubSessionSummary
+import com.example.protocol.LogDirection
+import com.example.protocol.NmdcFormatters
+import com.example.protocol.RawLogEntry
+import com.example.ui.ChatTab
+import com.example.ui.components.BeeStripeRibbon
+import com.example.ui.components.ConnectionStatusBadge
+import com.example.ui.components.MultiHubTabStrip
+import com.example.ui.components.NetworkEmptyState
+import com.example.ui.theme.LocalBeeColors
+
+private val LinkRegex = Regex("(magnet:\\?[^\\s]+|dchub://[^\\s]+|adcs?://[^\\s]+)", RegexOption.IGNORE_CASE)
+
+@Composable
+fun ChatScreen(
+    sessions: List<HubSessionSummary>,
+    activeSessionKey: String?,
+    connectionState: HubConnectionState,
+    messages: List<ChatMessage>,
+    rawLog: List<RawLogEntry>,
+    activeTab: ChatTab,
+    activePmPeer: String?,
+    unreadPmPeers: Set<String>,
+    onSelectSession: (String) -> Unit,
+    onCloseSession: (String) -> Unit,
+    onTabChange: (ChatTab) -> Unit,
+    onSelectPmPeer: (String) -> Unit,
+    onSendMessage: (String) -> Unit,
+    onClearChat: () -> Unit,
+    onClearRawLog: () -> Unit,
+    onReconnect: () -> Unit,
+    onHubLinkClick: (String) -> Unit,
+    onMagnetLinkClick: (String) -> Unit,
+    onGoToHubs: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var input by rememberSaveable { mutableStateOf("") }
+    val chatListState = rememberLazyListState()
+    val rawListState = rememberLazyListState()
+
+    val publicMessages = remember(messages) { messages.filter { it.kind != ChatKind.PRIVATE } }
+    val pmPeers = remember(messages, activePmPeer) {
+        val peers = messages.filter { it.kind == ChatKind.PRIVATE }.mapNotNull { it.peerNick }.distinct()
+        if (activePmPeer != null && activePmPeer !in peers) listOf(activePmPeer) + peers else peers
+    }
+    val currentPmMessages = remember(messages, activePmPeer) {
+        if (activePmPeer == null) emptyList()
+        else messages.filter { it.kind == ChatKind.PRIVATE && it.peerNick == activePmPeer }
+    }
+
+    LaunchedEffect(activeSessionKey, activeTab, publicMessages.size, currentPmMessages.size) {
+        when (activeTab) {
+            ChatTab.PUBLIC -> if (publicMessages.isNotEmpty()) chatListState.animateScrollToItem(publicMessages.lastIndex)
+            ChatTab.PRIVATE -> if (currentPmMessages.isNotEmpty()) chatListState.animateScrollToItem(currentPmMessages.lastIndex)
+            ChatTab.RAW -> if (rawLog.isNotEmpty()) rawListState.scrollToItem(rawLog.lastIndex)
+        }
+    }
+
+    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 720.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            if (sessions.isNotEmpty()) {
+                MultiHubTabStrip(
+                    sessions = sessions,
+                    activeSessionKey = activeSessionKey,
+                    onSelect = onSelectSession,
+                    onClose = onCloseSession
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = when (connectionState) {
+                            is HubConnectionState.Connected -> connectionState.hubName
+                            is HubConnectionState.Connecting -> connectionState.address.display
+                            else -> "Терминал чата"
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ConnectionStatusBadge(state = connectionState)
+                        if (connectionState is HubConnectionState.Connected) {
+                            Text(
+                                text = "${connectionState.address.protocol.label} • ${connectionState.encoding.label}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (connectionState is HubConnectionState.Error) {
+                        IconButton(onClick = onReconnect) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Переподключить",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { if (activeTab == ChatTab.RAW) onClearRawLog() else onClearChat() }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteSweep,
+                            contentDescription = "Очистить",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            BeeStripeRibbon(height = 3.dp)
+            Spacer(modifier = Modifier.height(10.dp))
+
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                ChatTab.entries.forEachIndexed { index, tab ->
+                    val label = if (tab == ChatTab.PRIVATE && unreadPmPeers.isNotEmpty()) {
+                        "${tab.label} (${unreadPmPeers.size})"
+                    } else tab.label
+                    SegmentedButton(
+                        selected = activeTab == tab,
+                        onClick = { onTabChange(tab) },
+                        shape = SegmentedButtonDefaults.itemShape(index, ChatTab.entries.size),
+                        modifier = Modifier.height(48.dp).testTag("chat_tab_${tab.name.lowercase()}")
+                    ) {
+                        Text(text = label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    }
+                }
+            }
+
+            if (activeTab == ChatTab.PRIVATE && pmPeers.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(pmPeers, key = { it }) { peer ->
+                        val hasUnread = peer in unreadPmPeers
+                        FilterChip(
+                            selected = activePmPeer == peer,
+                            onClick = { onSelectPmPeer(peer) },
+                            label = { Text(peer, maxLines = 1) },
+                            leadingIcon = if (hasUnread) {
+                                {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary)
+                                    )
+                                }
+                            } else null,
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ),
+                            modifier = Modifier.height(48.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
+            ) {
+                when (activeTab) {
+                    ChatTab.PUBLIC -> {
+                        if (publicMessages.isEmpty()) {
+                            NetworkEmptyState(
+                                title = if (connectionState is HubConnectionState.Connected) "Сообщений пока нет" else "Хаб не подключён",
+                                subtitle = if (connectionState is HubConnectionState.Connected) {
+                                    "Ожидаем сообщения. Ссылки magnet:, dchub:// и adcs:// кликабельны прямо в чате."
+                                } else "Подключитесь к NMDC/ADC/ADCS-хабу на вкладке «Хабы».",
+                                actionLabel = if (connectionState !is HubConnectionState.Connected) "К хабам" else null,
+                                onAction = if (connectionState !is HubConnectionState.Connected) onGoToHubs else null
+                            )
+                        } else {
+                            LazyColumn(
+                                state = chatListState,
+                                contentPadding = PaddingValues(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(publicMessages, key = { it.id }) { msg ->
+                                    ChatMessageRow(
+                                        msg = msg,
+                                        onNickClick = onSelectPmPeer,
+                                        onHubLinkClick = onHubLinkClick,
+                                        onMagnetLinkClick = onMagnetLinkClick
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    ChatTab.PRIVATE -> {
+                        if (activePmPeer == null || currentPmMessages.isEmpty()) {
+                            NetworkEmptyState(
+                                title = if (activePmPeer == null) "Нет открытых диалогов" else "Личный чат с $activePmPeer",
+                                subtitle = if (activePmPeer == null) {
+                                    "Нажмите на ник в общем чате или в списке пользователей."
+                                } else "Отправьте первое личное сообщение."
+                            )
+                        } else {
+                            LazyColumn(
+                                state = chatListState,
+                                contentPadding = PaddingValues(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(currentPmMessages, key = { it.id }) { msg ->
+                                    ChatMessageRow(
+                                        msg = msg,
+                                        onNickClick = {},
+                                        onHubLinkClick = onHubLinkClick,
+                                        onMagnetLinkClick = onMagnetLinkClick
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    ChatTab.RAW -> {
+                        if (rawLog.isEmpty()) {
+                            NetworkEmptyState(
+                                title = "Журнал протокола пуст",
+                                subtitle = "Здесь видны живые пакеты NMDC/ADC (\$Lock, \$Key, BINF, \$SR, RES)."
+                            )
+                        } else {
+                            LazyColumn(
+                                state = rawListState,
+                                contentPadding = PaddingValues(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(rawLog, key = { it.id }) { entry ->
+                                    RawLogRow(entry = entry)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val placeholder = when (activeTab) {
+                    ChatTab.PUBLIC -> "Сообщение или /me, /raw, /clear"
+                    ChatTab.PRIVATE -> if (activePmPeer != null) "ЛС для $activePmPeer…" else "Сначала выберите ник…"
+                    ChatTab.RAW -> "Команда NMDC или ADC…"
+                }
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    placeholder = {
+                        Text(
+                            text = placeholder,
+                            style = if (activeTab == ChatTab.RAW) MaterialTheme.typography.labelMedium
+                            else MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    textStyle = if (activeTab == ChatTab.RAW) {
+                        MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.onSurface)
+                    } else {
+                        MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface)
+                    },
+                    maxLines = 3,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = {
+                        if (input.isNotBlank()) {
+                            onSendMessage(input)
+                            input = ""
+                        }
+                    }),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outline
+                    ),
+                    modifier = Modifier.weight(1f).testTag("chat_input_field")
+                )
+                Surface(
+                    onClick = {
+                        if (input.isNotBlank()) {
+                            onSendMessage(input)
+                            input = ""
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(54.dp).testTag("chat_send_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = stringResource(R.string.cd_send_message),
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LinkifiedMessageText(
+    text: String,
+    onHubLinkClick: (String) -> Unit,
+    onMagnetLinkClick: (String) -> Unit
+) {
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val annotated = remember(text, primaryColor) {
+        buildAnnotatedString {
+            append(text)
+            LinkRegex.findAll(text).forEach { match ->
+                val url = match.value
+                val annotation = LinkAnnotation.Clickable(
+                    tag = url,
+                    styles = TextLinkStyles(
+                        style = SpanStyle(
+                            color = primaryColor,
+                            fontWeight = FontWeight.Medium,
+                            textDecoration = TextDecoration.Underline
+                        )
+                    ),
+                    linkInteractionListener = {
+                        if (url.startsWith("magnet:", ignoreCase = true)) {
+                            onMagnetLinkClick(url)
+                        } else {
+                            onHubLinkClick(url)
+                        }
+                    }
+                )
+                addLink(annotation, match.range.first, match.range.last + 1)
+            }
+        }
+    }
+    Text(
+        text = annotated,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurface
+    )
+}
+
+@Composable
+private fun ChatMessageRow(
+    msg: ChatMessage,
+    onNickClick: (String) -> Unit,
+    onHubLinkClick: (String) -> Unit,
+    onMagnetLinkClick: (String) -> Unit
+) {
+    val beeColors = LocalBeeColors.current
+    val timeText = NmdcFormatters.formatShortTime(msg.timestampMillis)
+
+    when (msg.kind) {
+        ChatKind.SYSTEM -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(timeText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                Text(msg.text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        ChatKind.MOTD -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(timeText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                LinkifiedMessageText(msg.text, onHubLinkClick, onMagnetLinkClick)
+            }
+        }
+        ChatKind.ACTION -> {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(timeText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = "* ${msg.sender} ${msg.text}",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+        ChatKind.PUBLIC, ChatKind.PRIVATE -> {
+            val container = if (msg.isOutgoing) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainer
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(container)
+                    .border(
+                        width = 1.dp,
+                        color = if (msg.isFromOperator) beeColors.operator.copy(alpha = 0.4f)
+                        else MaterialTheme.colorScheme.outlineVariant,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = !msg.isOutgoing) { onNickClick(msg.sender) }
+                    ) {
+                        if (msg.isFromOperator) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = stringResource(R.string.cd_operator),
+                                tint = beeColors.operator,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        Text(
+                            text = msg.sender,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = when {
+                                msg.isFromOperator -> beeColors.operator
+                                msg.isOutgoing -> MaterialTheme.colorScheme.primary
+                                else -> beeColors.passive
+                            }
+                        )
+                    }
+                    Text(timeText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(modifier = Modifier.height(3.dp))
+                LinkifiedMessageText(msg.text, onHubLinkClick, onMagnetLinkClick)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RawLogRow(entry: RawLogEntry) {
+    val beeColors = LocalBeeColors.current
+    val (prefix, color) = when (entry.direction) {
+        LogDirection.IN -> "« IN " to beeColors.online
+        LogDirection.OUT -> "» OUT" to MaterialTheme.colorScheme.primary
+        LogDirection.INFO -> "• SYS" to beeColors.passive
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(NmdcFormatters.formatTime(entry.timestampMillis), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(prefix, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = color)
+        Text(entry.line, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+    }
+}

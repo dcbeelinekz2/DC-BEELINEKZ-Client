@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">BeeDC</string>
+    <string name="cd_hub_banner">Схема локальной сети хабов Казахстана</string>
+    <string name="cd_empty_network">Иллюстрация ожидания подключения к хабу</string>
+    <string name="cd_add_hub">Добавить хаб</string>
+    <string name="cd_connect">Подключиться</string>
+    <string name="cd_disconnect">Отключиться</string>
+    <string name="cd_send_message">Отправить сообщение</string>
+    <string name="cd_clear_search">Очистить поиск</string>
+    <string name="cd_copy">Копировать</string>
+    <string name="cd_edit_hub">Редактировать хаб</string>
+    <string name="cd_delete_hub">Удалить хаб</string>
+    <string name="cd_back">Назад</string>
+    <string name="cd_operator">Оператор хаба</string>
+    <string name="nav_hubs">Хабы</string>
+    <string name="nav_chat">Чат</string>
+    <string name="nav_users">Юзеры</string>
+    <string name="nav_search">Поиск</string>
+    <string name="nav_settings">Опции</string>
+</resources>

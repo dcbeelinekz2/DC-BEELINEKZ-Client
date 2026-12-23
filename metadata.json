@@ -1,0 +1,6 @@
+{
+  "name": "BeeDC",
+  "description": "Локальный DC++ (NMDC) клиент в стиле dcbeelinekz для подключения к хабам, чата, просмотра пользователей и поиска файлов",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

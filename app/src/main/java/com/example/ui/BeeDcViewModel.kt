@@ -1,0 +1,489 @@
+package com.example.ui
+
+import android.content.Context
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.ClientPreferences
+import com.example.data.local.ClientSettings
+import com.example.data.local.FavoriteHubEntity
+import com.example.data.local.HubImportExport
+import com.example.data.local.HubRepository
+import com.example.data.local.ShareIndexer
+import com.example.protocol.ChatMessage
+import com.example.protocol.ConnectionMode
+import com.example.protocol.HubConnectConfig
+import com.example.protocol.HubConnectionState
+import com.example.protocol.HubEncoding
+import com.example.protocol.HubSessionManager
+import com.example.protocol.HubSessionSummary
+import com.example.protocol.HubUser
+import com.example.protocol.NmdcFormatters
+import com.example.protocol.NmdcProtocol
+import com.example.protocol.RawLogEntry
+import com.example.protocol.SearchFileType
+import com.example.protocol.SearchResult
+import com.example.protocol.TransferItem
+import com.example.protocol.TransferManager
+import com.example.service.BeeDcService
+import com.example.ui.theme.ThemeMode
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+enum class ChatTab(val label: String) {
+    PUBLIC("Общий"),
+    PRIVATE("ЛС"),
+    RAW("Протокол")
+}
+
+enum class UserSortMode(val label: String) {
+    STATUS("Опы"),
+    NICK("Ник"),
+    SHARE("Шара")
+}
+
+val KzCities = listOf(
+    "Все",
+    "Алматы",
+    "Астана",
+    "Караганда",
+    "Павлодар",
+    "Шымкент",
+    "Усть-Каменогорск",
+    "Актобе",
+    "Атырау",
+    "Другой"
+)
+
+class BeeDcViewModel(
+    private val hubRepository: HubRepository,
+    private val clientPreferences: ClientPreferences,
+    private val sessionManager: HubSessionManager,
+    private val transferManager: TransferManager
+) : ViewModel() {
+
+    val favoriteHubs: StateFlow<List<FavoriteHubEntity>> = hubRepository.favoriteHubs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val settings: StateFlow<ClientSettings> = clientPreferences.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ClientSettings())
+
+    val sessions: StateFlow<List<HubSessionSummary>> = sessionManager.sessionSummaries
+    val activeSessionKey: StateFlow<String?> = sessionManager.activeKey
+    val connectionState: StateFlow<HubConnectionState> = sessionManager.connectionState
+    val messages: StateFlow<List<ChatMessage>> = sessionManager.messages
+    val users: StateFlow<List<HubUser>> = sessionManager.users
+    val searchResults: StateFlow<List<SearchResult>> = sessionManager.searchResults
+    val rawLog: StateFlow<List<RawLogEntry>> = sessionManager.rawLog
+    val lastSearchQuery: StateFlow<String> = sessionManager.lastSearchQuery
+    val unreadPmPeers: StateFlow<Set<String>> = sessionManager.unreadPmPeers
+    val transfers: StateFlow<List<TransferItem>> = transferManager.items
+
+    private val _selectedCity = MutableStateFlow("Все")
+    val selectedCity: StateFlow<String> = _selectedCity.asStateFlow()
+
+    private val _quickAddressInput = MutableStateFlow("")
+    val quickAddressInput: StateFlow<String> = _quickAddressInput.asStateFlow()
+
+    private val _activeChatTab = MutableStateFlow(ChatTab.PUBLIC)
+    val activeChatTab: StateFlow<ChatTab> = _activeChatTab.asStateFlow()
+
+    private val _activePmPeer = MutableStateFlow<String?>(null)
+    val activePmPeer: StateFlow<String?> = _activePmPeer.asStateFlow()
+
+    private val _userFilter = MutableStateFlow("")
+    val userFilter: StateFlow<String> = _userFilter.asStateFlow()
+
+    private val _userSort = MutableStateFlow(UserSortMode.STATUS)
+    val userSort: StateFlow<UserSortMode> = _userSort.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _searchFileType = MutableStateFlow(SearchFileType.ANY)
+    val searchFileType: StateFlow<SearchFileType> = _searchFileType.asStateFlow()
+
+    private val _searchMinSizeMb = MutableStateFlow(0L)
+    val searchMinSizeMb: StateFlow<Long> = _searchMinSizeMb.asStateFlow()
+
+    private val _groupSearchByTth = MutableStateFlow(true)
+    val groupSearchByTth: StateFlow<Boolean> = _groupSearchByTth.asStateFlow()
+
+    private val _searchAllHubs = MutableStateFlow(true)
+    val searchAllHubs: StateFlow<Boolean> = _searchAllHubs.asStateFlow()
+
+    private val _isIndexingShare = MutableStateFlow(false)
+    val isIndexingShare: StateFlow<Boolean> = _isIndexingShare.asStateFlow()
+
+    private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 12)
+    val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
+
+    fun setSelectedCity(city: String) { _selectedCity.value = city }
+    fun setQuickAddressInput(value: String) { _quickAddressInput.value = value }
+    fun setUserFilter(value: String) { _userFilter.value = value }
+    fun setUserSort(mode: UserSortMode) { _userSort.value = mode }
+    fun setSearchQuery(value: String) { _searchQuery.value = value }
+    fun setSearchFileType(type: SearchFileType) { _searchFileType.value = type }
+    fun setSearchMinSizeMb(mb: Long) { _searchMinSizeMb.value = mb }
+    fun setGroupSearchByTth(enabled: Boolean) { _groupSearchByTth.value = enabled }
+    fun setSearchAllHubs(enabled: Boolean) { _searchAllHubs.value = enabled }
+
+    fun selectSession(sessionKey: String) {
+        sessionManager.selectSession(sessionKey)
+    }
+
+    fun closeSession(sessionKey: String) {
+        sessionManager.closeSession(sessionKey)
+    }
+
+    fun setActiveChatTab(tab: ChatTab) {
+        _activeChatTab.value = tab
+        if (tab == ChatTab.PRIVATE) {
+            _activePmPeer.value?.let { sessionManager.clearUnreadPm(it) }
+        }
+    }
+
+    fun openPrivateChat(nick: String) {
+        _activePmPeer.value = nick
+        _activeChatTab.value = ChatTab.PRIVATE
+        sessionManager.clearUnreadPm(nick)
+    }
+
+    private fun effectiveShareBytes(cfg: ClientSettings): Long =
+        if (cfg.indexedBytes > 0L) cfg.indexedBytes else cfg.shareGb * 1024L * 1024L * 1024L
+
+    fun connectQuick(rawInput: String = _quickAddressInput.value): Boolean {
+        val parsed = NmdcProtocol.parseHubAddress(rawInput)
+        if (parsed == null) {
+            emitToast("Неверный адрес. Поддерживаются dchub://, adc://, adcs://")
+            return false
+        }
+        val cfg = settings.value
+        sessionManager.connect(
+            HubConnectConfig(
+                address = parsed,
+                hubDisplayName = parsed.display,
+                nick = NmdcProtocol.sanitizeNick(cfg.nick),
+                description = cfg.description,
+                email = cfg.email,
+                shareBytes = effectiveShareBytes(cfg),
+                connectionSpeed = cfg.connectionSpeed,
+                connectionMode = cfg.connectionMode,
+                activeIp = cfg.activeIp,
+                activePort = cfg.activePort,
+                encoding = cfg.defaultEncoding,
+                keepAlive = cfg.keepAlive,
+                autoReconnect = cfg.autoReconnect,
+                allowSelfSignedTls = cfg.allowSelfSignedTls
+            )
+        )
+        return true
+    }
+
+    fun connectToFavorite(hub: FavoriteHubEntity): Boolean {
+        val parsed = NmdcProtocol.parseHubAddress(hub.address)
+        if (parsed == null) {
+            emitToast("Некорректный адрес хаба «${hub.name}»")
+            return false
+        }
+        val cfg = settings.value
+        val nick = hub.nickOverride.ifBlank { cfg.nick }
+        sessionManager.connect(
+            HubConnectConfig(
+                address = parsed,
+                hubDisplayName = hub.name,
+                nick = NmdcProtocol.sanitizeNick(nick),
+                description = cfg.description,
+                email = cfg.email,
+                shareBytes = effectiveShareBytes(cfg),
+                connectionSpeed = cfg.connectionSpeed,
+                connectionMode = cfg.connectionMode,
+                activeIp = cfg.activeIp,
+                activePort = cfg.activePort,
+                encoding = hub.encoding,
+                password = hub.password,
+                keepAlive = cfg.keepAlive,
+                autoReconnect = cfg.autoReconnect,
+                allowSelfSignedTls = cfg.allowSelfSignedTls
+            )
+        )
+        viewModelScope.launch { hubRepository.markConnected(hub.id) }
+        return true
+    }
+
+    fun handleIncomingHubUri(uriText: String) {
+        val parsed = NmdcProtocol.parseHubAddress(uriText)
+        if (parsed != null) {
+            _quickAddressInput.value = parsed.dchubUri
+            emitToast("Загружена ссылка: ${parsed.dchubUri}")
+        }
+    }
+
+    fun disconnect() = sessionManager.disconnectActive()
+    fun reconnect() = sessionManager.reconnectActive()
+
+    fun saveFavoriteHub(
+        existingId: Long,
+        name: String,
+        address: String,
+        city: String,
+        description: String,
+        encoding: HubEncoding,
+        nickOverride: String,
+        password: String
+    ): Boolean {
+        val parsed = NmdcProtocol.parseHubAddress(address)
+        if (parsed == null) {
+            emitToast("Укажите корректный адрес (dchub://, adc:// или adcs://)")
+            return false
+        }
+        val cleanName = name.trim().ifEmpty { parsed.display }
+        viewModelScope.launch {
+            hubRepository.saveHub(
+                FavoriteHubEntity(
+                    id = existingId,
+                    name = cleanName,
+                    address = parsed.dchubUri,
+                    city = city.ifBlank { "Другой" },
+                    description = description.trim(),
+                    encodingName = encoding.name,
+                    nickOverride = nickOverride.trim(),
+                    password = password
+                )
+            )
+            emitToast(if (existingId == 0L) "Хаб «$cleanName» добавлен" else "Хаб обновлён")
+        }
+        return true
+    }
+
+    fun deleteFavoriteHub(hub: FavoriteHubEntity) {
+        viewModelScope.launch {
+            hubRepository.deleteHub(hub.id)
+            emitToast("Хаб «${hub.name}» удалён")
+        }
+    }
+
+    fun importHubsContent(rawText: String) {
+        viewModelScope.launch {
+            val imported = runCatching { HubImportExport.importFromText(rawText) }
+                .getOrElse {
+                    emitToast("Ошибка чтения файла: ${it.message}")
+                    return@launch
+                }
+            if (imported.isEmpty()) {
+                emitToast("В файле не найдено подходящих хабов")
+                return@launch
+            }
+            imported.forEach { hubRepository.saveHub(it) }
+            emitToast("Импортировано хабов: ${imported.size}")
+        }
+    }
+
+    fun exportHubsJson(): String = HubImportExport.exportToJson(favoriteHubs.value)
+    fun exportHubsXml(): String = HubImportExport.exportToFavoritesXml(favoriteHubs.value)
+
+    fun sendChatMessage(text: String) {
+        if (connectionState.value !is HubConnectionState.Connected) {
+            emitToast("Сначала подключитесь к хабу")
+            return
+        }
+        when (_activeChatTab.value) {
+            ChatTab.PUBLIC -> sessionManager.sendPublicMessage(text)
+            ChatTab.PRIVATE -> {
+                val peer = _activePmPeer.value
+                if (peer == null) emitToast("Выберите пользователя для ЛС")
+                else sessionManager.sendPrivateMessage(peer, text)
+            }
+            ChatTab.RAW -> sessionManager.sendPublicMessage("/raw $text")
+        }
+    }
+
+    fun clearChat() = sessionManager.clearChat()
+    fun clearRawLog() = sessionManager.clearRawLog()
+    fun clearSearchResults() = sessionManager.clearSearchResults()
+
+    fun runSearch(customQuery: String? = null, customType: SearchFileType? = null) {
+        val query = (customQuery ?: _searchQuery.value).trim()
+        val type = customType ?: _searchFileType.value
+        if (query.isEmpty()) {
+            emitToast("Введите запрос или TTH для поиска")
+            return
+        }
+        if (sessions.value.none { it.state is HubConnectionState.Connected }) {
+            emitToast("Для поиска нужно подключиться хотя бы к одному хабу")
+            return
+        }
+        _searchQuery.value = query
+        _searchFileType.value = type
+        sessionManager.sendSearch(
+            query = query,
+            fileType = type,
+            minSizeMb = _searchMinSizeMb.value,
+            broadcastAll = _searchAllHubs.value
+        )
+        viewModelScope.launch {
+            clientPreferences.update { current ->
+                val updated = (listOf(query) + current.searchHistory.filterNot { it.equals(query, ignoreCase = true) })
+                    .take(8)
+                current.copy(searchHistory = updated)
+            }
+        }
+    }
+
+    fun clearSearchHistory() {
+        viewModelScope.launch {
+            clientPreferences.update { it.copy(searchHistory = emptyList()) }
+        }
+    }
+
+    fun enqueueSearchDownload(result: SearchResult) {
+        val hubKey = sessionManager.currentSessionKey()
+        if (hubKey == null || connectionState.value !is HubConnectionState.Connected) {
+            emitToast("Нет активного подключения к хабу")
+            return
+        }
+        transferManager.enqueueFile(
+            hubKey = hubKey,
+            peerNick = result.ownerNick,
+            fileName = result.fileName,
+            remotePath = result.filePath,
+            tth = result.tth,
+            totalBytes = result.sizeBytes
+        )
+        sessionManager.requestRevConnect(result.ownerNick)
+        emitToast("Добавлено в очередь загрузок: ${result.fileName}")
+    }
+
+    fun enqueueFileList(peerNick: String) {
+        val hubKey = sessionManager.currentSessionKey()
+        if (hubKey == null || connectionState.value !is HubConnectionState.Connected) {
+            emitToast("Нет активного подключения к хабу")
+            return
+        }
+        transferManager.enqueueFileList(hubKey, peerNick)
+        sessionManager.requestRevConnect(peerNick)
+        emitToast("Запрошен файл-лист у $peerNick")
+    }
+
+    fun cancelTransfer(id: Long) = transferManager.cancel(id)
+    fun retryTransfer(id: Long) {
+        transferManager.retry(id)
+        val item = transfers.value.find { it.id == id }
+        if (item != null) sessionManager.requestRevConnect(item.peerNick)
+    }
+    fun removeTransfer(id: Long) = transferManager.remove(id)
+    fun clearCompletedTransfers() = transferManager.clearCompleted()
+
+    fun indexShareFolder(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            _isIndexingShare.value = true
+            try {
+                val res = ShareIndexer.indexTree(context, uri)
+                val computedGb = (res.totalBytes / (1024L * 1024L * 1024L)).coerceAtLeast(0L)
+                clientPreferences.update {
+                    it.copy(
+                        shareFolderUri = res.folderUri,
+                        shareFolderLabel = res.folderLabel,
+                        indexedFileCount = res.fileCount,
+                        indexedBytes = res.totalBytes,
+                        shareGb = if (computedGb > 0L) computedGb else it.shareGb
+                    )
+                }
+                emitToast("Проиндексировано: ${res.fileCount} файлов (${NmdcFormatters.formatBytes(res.totalBytes)})")
+            } catch (e: Exception) {
+                emitToast("Ошибка сканирования папки: ${e.message}")
+            } finally {
+                _isIndexingShare.value = false
+            }
+        }
+    }
+
+    fun clearShareIndex() {
+        viewModelScope.launch {
+            clientPreferences.update {
+                it.copy(shareFolderUri = "", shareFolderLabel = "", indexedFileCount = 0, indexedBytes = 0L)
+            }
+            emitToast("Индекс шары сброшен")
+        }
+    }
+
+    fun updateProfileSettings(nick: String, description: String, email: String, speed: String, shareGb: Long) {
+        viewModelScope.launch {
+            clientPreferences.update {
+                it.copy(
+                    nick = NmdcProtocol.sanitizeNick(nick),
+                    description = description.trim(),
+                    email = email.trim(),
+                    connectionSpeed = speed.trim().ifEmpty { "100" },
+                    shareGb = shareGb.coerceAtLeast(0L)
+                )
+            }
+            emitToast("Профиль сохранён")
+        }
+    }
+
+    fun updateConnectionMode(mode: ConnectionMode) {
+        viewModelScope.launch { clientPreferences.update { it.copy(connectionMode = mode) } }
+    }
+
+    fun updateActiveEndpoint(ip: String, portText: String) {
+        val port = portText.toIntOrNull()?.takeIf { it in 1..65535 } ?: 1412
+        viewModelScope.launch {
+            clientPreferences.update { it.copy(activeIp = ip.trim(), activePort = port) }
+            emitToast("Параметры активного режима обновлены")
+        }
+    }
+
+    fun updateDefaultEncoding(encoding: HubEncoding) {
+        viewModelScope.launch { clientPreferences.update { it.copy(defaultEncoding = encoding) } }
+    }
+
+    fun updateThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { clientPreferences.update { it.copy(themeMode = mode) } }
+    }
+
+    fun updateKeepAlive(enabled: Boolean) {
+        viewModelScope.launch { clientPreferences.update { it.copy(keepAlive = enabled) } }
+    }
+
+    fun updateAutoReconnect(enabled: Boolean) {
+        sessionManager.setAutoReconnectAll(enabled)
+        viewModelScope.launch { clientPreferences.update { it.copy(autoReconnect = enabled) } }
+    }
+
+    fun updateAllowSelfSignedTls(enabled: Boolean) {
+        viewModelScope.launch { clientPreferences.update { it.copy(allowSelfSignedTls = enabled) } }
+    }
+
+    fun updateBackgroundService(context: Context, enabled: Boolean) {
+        viewModelScope.launch {
+            clientPreferences.update { it.copy(backgroundService = enabled) }
+            if (enabled) BeeDcService.start(context) else BeeDcService.stop(context)
+            emitToast(if (enabled) "Фоновая служба включена" else "Фоновая служба остановлена")
+        }
+    }
+
+    fun emitToast(message: String) {
+        _snackbarEvents.tryEmit(message)
+    }
+
+    class Factory(
+        private val hubRepository: HubRepository,
+        private val clientPreferences: ClientPreferences,
+        private val sessionManager: HubSessionManager,
+        private val transferManager: TransferManager
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return BeeDcViewModel(hubRepository, clientPreferences, sessionManager, transferManager) as T
+        }
+    }
+}
