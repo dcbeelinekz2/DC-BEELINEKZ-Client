@@ -132,6 +132,38 @@ object AdcProtocol {
         return parts.joinToString(" ") + "\n"
     }
 
+    fun buildConnectToMe(
+        mySid: String,
+        targetSid: String,
+        port: Int,
+        token: String = "T${System.currentTimeMillis() % 10000}",
+        encrypted: Boolean = false
+    ): String {
+        val proto = if (encrypted) "ADCS/0.10" else "ADC/1.0"
+        return "DCTM $mySid $targetSid $proto $port $token\n"
+    }
+
+    fun buildRevConnectToMe(
+        mySid: String,
+        targetSid: String,
+        token: String = "T${System.currentTimeMillis() % 10000}",
+        encrypted: Boolean = false
+    ): String {
+        val proto = if (encrypted) "ADCS/0.10" else "ADC/1.0"
+        return "DRCM $mySid $targetSid $proto $token\n"
+    }
+
+    fun buildSearchResponse(
+        mySid: String,
+        targetSid: String,
+        fileName: String,
+        sizeBytes: Long,
+        tth: String,
+        freeSlots: Int,
+        token: String
+    ): String =
+        "DRES $mySid $targetSid FN${escapeField(fileName)} SI$sizeBytes SL$freeSlots TR$tth TO$token\n"
+
     sealed interface AdcEvent {
         data class Supports(val features: List<String>) : AdcEvent
         data class AssignSid(val sid: String) : AdcEvent
@@ -141,6 +173,24 @@ object AdcProtocol {
         data class PublicMessage(val fromSid: String, val text: String, val isAction: Boolean) : AdcEvent
         data class PrivateMessage(val fromSid: String, val text: String) : AdcEvent
         data class SearchResultEvent(val fromSid: String, val result: SearchResult) : AdcEvent
+        data class SearchRequest(
+            val fromSid: String,
+            val terms: List<String>,
+            val minSizeBytes: Long,
+            val fileType: SearchFileType,
+            val token: String
+        ) : AdcEvent
+        data class ConnectToMe(
+            val fromSid: String,
+            val proto: String,
+            val port: Int,
+            val token: String
+        ) : AdcEvent
+        data class RevConnectToMe(
+            val fromSid: String,
+            val proto: String,
+            val token: String
+        ) : AdcEvent
         data class Status(val severity: Int, val code: String, val message: String) : AdcEvent
         data class PasswordRequired(val salt: String) : AdcEvent
     }
@@ -210,6 +260,47 @@ object AdcProtocol {
                         hubName = "ADC"
                     )
                 )
+            }
+            "BSCH", "FSCH", "DSCH" -> {
+                if (tokens.isEmpty()) return null
+                val fromSid = tokens[0]
+                val terms = mutableListOf<String>()
+                var minSize = 0L
+                var token = "T0"
+                var fileType = SearchFileType.ANY
+                tokens.drop(1).forEach { tok ->
+                    when {
+                        tok.startsWith("AN") -> terms.add(unescapeField(tok.substring(2)))
+                        tok.startsWith("TR") -> {
+                            terms.add(tok.substring(2))
+                            fileType = SearchFileType.TTH
+                        }
+                        tok.startsWith("GE") -> minSize = tok.substring(2).toLongOrNull() ?: 0L
+                        tok.startsWith("TO") -> token = tok.substring(2)
+                        tok == "TY2" -> fileType = SearchFileType.FOLDER
+                    }
+                }
+                if (terms.isEmpty()) null
+                else AdcEvent.SearchRequest(fromSid, terms, minSize, fileType, token)
+            }
+            "DCTM", "CTM" -> {
+                if (tokens.size >= 5) {
+                    AdcEvent.ConnectToMe(
+                        fromSid = tokens[0],
+                        proto = tokens[2],
+                        port = tokens[3].toIntOrNull() ?: 0,
+                        token = tokens[4]
+                    )
+                } else null
+            }
+            "DRCM", "RCM" -> {
+                if (tokens.size >= 4) {
+                    AdcEvent.RevConnectToMe(
+                        fromSid = tokens[0],
+                        proto = tokens[2],
+                        token = tokens[3]
+                    )
+                } else null
             }
             "IGPA" -> tokens.firstOrNull()?.let { AdcEvent.PasswordRequired(it) }
             "ISTA", "BSTA", "DSTA" -> {

@@ -49,10 +49,14 @@
 - **История поиска** — последние 8 запросов в виде чипов быстрого повтора (хранится в DataStore).
 - Копирование **TTH** и готовых **magnet-ссылок**, а также добавление любого источника в очередь загрузок.
 
-### 6. Очередь загрузок и прямые C2C-передачи
+### 6. Очередь загрузок и прямые C2C-передачи (NMDC + ADC)
 - Отдельный экран **Очередь загрузок** (доступен по значку загрузки со счётчиком на экранах «Хабы» и «Поиск»).
-- Обработка входящего `$ConnectToMe`: NMDC-рукопожатие `$MyNick` / `$Lock` / `$Supports` / `$Direction Download` / `$Key` / `$ADCGET`.
-- Поддержка загрузки файлов (по TTH или пути) и файл-листов `files.xml.bz2`.
+- **Пассивный и активный режимы**:
+  - Встроенный **TCP-слушатель (`PeerServer`)** для активного режима (запускается и останавливается прямо из настроек с отображением рабочего порта).
+  - Обработка входящего `$ConnectToMe`, `$RevConnectToMe` (NMDC) и `DCTM`/`DRCM` (ADC/ADCS).
+- **Двусторонняя передача**:
+  - Загрузка файлов и файл-листов по `$ADCGET` / `$ADCSND`.
+  - Раздача сгенерированных `files.xml` и BZip2-сжатого `files.xml.bz2`, а также реальных SAF-файлов в ответ на NMDC `$ADCGET` / `$Get` и ADC `CGET`.
 - Отображение прогресса, скачанного объёма и текущей скорости (`Б/с`, `КБ/с`, `МБ/с`).
 - Управление элементами: отмена, повторный запрос, удаление и очистка завершённых.
 - Файлы сохраняются во внутреннюю директорию приложения `filesDir/downloads`.
@@ -62,10 +66,10 @@
 - Высокоприоритетные уведомления о **новых личных сообщениях** и **упоминаниях вашего ника** в общем чате.
 - Корректный запрос разрешения `POST_NOTIFICATIONS` в рантайме на Android 13+.
 
-### 8. Профиль, локальная шара и оформление
+### 8. Профиль, реальная и виртуальная (фейковая) шара, оформление
 - Настройка профиля (`$MyINFO` / `BINF`): ник, описание/город, канал (Мбит/с), e-mail, ручной объём шары (ГБ).
-- **Индексация локальной папки шары (SAF)** — выбор директории через системный `OpenDocumentTree` с автоматическим подсчётом реального количества файлов и общего размера (без широких разрешений хранилища).
-- Режимы подключения: **Пассивный (P)** и **Активный (A)** с настройкой внешнего IP и порта.
+- **Индексация локальной папки шары (SAF)** — выбор директории через системный `OpenDocumentTree` с автоматическим подсчётом файлов, размеров и формированием реальных **`files.xml`** и **`files.xml.bz2`** (Apache Commons Compress BZip2) + ответами на поисковые запросы `$Search` / `BSCH`.
+- **Виртуальная (фейковая) шара** — отдельный явно помеченный режим симуляции в настройках: задаётся нужный объём (быстрые пресеты `50 ГБ`, `250 ГБ`, `1 ТБ`, `5 ТБ` или любое число), количество виртуальных файлов и имя виртуальной папки. Объём автоматически подставляется в `$MyINFO` / `BINF` и добавляется в `files.xml.bz2` (при попытке скачать виртуальный файл пир получает корректный ответ `$Error File Not Available` / `CSTA 151`).
 - **Темы оформления**: *Тёмная Bee*, *Светлая Bee* и *Системная*.
 - **Адаптивная вёрстка**: `NavigationBar` на смартфонах и `NavigationRail` на широких экранах (планшеты / складные устройства), поддержка `edge-to-edge` и безопасных отступов.
 - Типографика: локально встроенные шрифты **Space Grotesk**, **Inter** и **JetBrains Mono**.
@@ -80,6 +84,7 @@
 | `adc://host:port` | Подключение к ADC-хабу (по умолчанию порт `2780`) |
 | `adcs://host:port` | Защищённое TLS-подключение к ADCS-хабу (по умолчанию порт `2781`) |
 | `magnet:?xt=urn:tree:tiger:...` | Копирование и поиск источника по TTH |
+| `files.xml` / `files.xml.bz2` | Автогенерация DC++ списка файлов (BZip2) для раздачи пирам |
 | `Favorites.xml` | Импорт/экспорт избранных хабов (совместим с FlylinkDC++ / ApexDC++) |
 | `beedc_hubs.json` | Резервная копия и перенос списка хабов в JSON |
 
@@ -91,13 +96,14 @@
 - **UI:** Jetpack Compose, Material Design 3, Navigation Compose
 - **Хранение данных:**
   - Room — избранные хабы (`favorite_hubs`)
-  - DataStore Preferences — профиль, сетевые настройки, тема, индекс шары, история поиска
-- **Сеть и протоколы:** `java.net.Socket`, `javax.net.ssl.SSLSocket`
+  - DataStore Preferences — профиль, сетевые настройки, тема, индекс шары, виртуальная шара, история поиска
+- **Сжатие:** Apache Commons Compress (`BZip2CompressorOutputStream`) для `files.xml.bz2`
+- **Сеть и протоколы:** `java.net.Socket`, `java.net.ServerSocket`, `javax.net.ssl.SSLSocket`
 - **Фоновая работа:** Foreground Service (`dataSync`), NotificationCompat
 
 Основные модули в `app/src/main/java/com/example/`:
-- `protocol/` — `NmdcProtocol.kt`, `AdcProtocol.kt`, `NmdcModels.kt`, `HubClient.kt`, `HubSessionManager.kt`, `TransferManager.kt`
-- `data/local/` — `FavoriteHubEntity.kt`, `HubDatabase.kt`, `ClientPreferences.kt`, `HubImportExport.kt`, `ShareIndexer.kt`
+- `protocol/` — `NmdcProtocol.kt`, `AdcProtocol.kt`, `NmdcModels.kt`, `HubClient.kt`, `HubSessionManager.kt`, `TransferManager.kt`, `PeerServer.kt`
+- `data/local/` — `FavoriteHubEntity.kt`, `HubDatabase.kt`, `ClientPreferences.kt`, `HubImportExport.kt`, `ShareIndexer.kt`, `ShareCatalog.kt`
 - `service/` — `BeeDcService.kt`
 - `ui/` — `BeeDcViewModel.kt`, `theme/`, `components/`, `screens/` (`HubsScreen`, `ChatScreen`, `UsersScreen`, `SearchScreen`, `TransfersScreen`, `SettingsScreen`)
 
@@ -113,9 +119,21 @@
 
 ---
 
-## Сборка и тестирование
+## Сборка в GitHub Actions (`.github/workflows/build-apk.yml`)
 
-Запуск модульных тестов протокола (парсинг адресов `dchub://`/`adc://`/`adcs://`, расчёт `$Lock`/`$Key`, `$MyINFO`, `$SR`, ЛС, ADC `BINF`/`BMSG`/CID и автоопределение кодировки UTF-8 / Windows-1251):
+В репозитории настроен готовый workflow **Build Android APK**, который автоматически запускается при `push`, `pull_request` и вручную (`workflow_dispatch`):
+
+1. Настраивает **JDK 21**, **Android SDK** и кэш **Gradle**.
+2. Генерирует временный `debug.keystore` в CI-раннере (если отсутствует в репозитории).
+3. Прогоняет модульные тесты (`NmdcProtocolTest`).
+4. Собирает **Debug APK** и загружает его в артефакт `BeeDC-debug-apk`.
+5. **Опциональная сборка Release APK**: если в GitHub → *Settings → Secrets and variables → Actions* добавлены секреты `RELEASE_KEYSTORE_BASE64`, `STORE_PASSWORD` и `KEY_PASSWORD`, дополнительно собирается и публикуется `BeeDC-release-apk`.
+
+---
+
+## Локальная сборка и тестирование
+
+Запуск модульных тестов протокола, `files.xml.bz2` и виртуальной шары:
 
 ```bash
 ./gradlew :app:testDebugUnitTest --tests "com.example.NmdcProtocolTest"
@@ -127,10 +145,3 @@
 ./gradlew :app:assembleDebug
 ```
 
----
-
-## Ограничения текущей версии
-
-- Передача файлов (C2C) реализована для входящих NMDC `$ConnectToMe`; исходящий TCP-слушатель для активного режима и ADC C2C (`$CTM`/TLS между пирами) пока не добавлены.
-- Индексация папки шары считает реальный объём и количество файлов для `$MyINFO` / `BINF`, но раздача файлов другим пирам и генерация `files.xml.bz2` пока не реализованы.
-- Для подключения к старым городским хабам требуется прямой доступ к соответствующей сети (LAN / VPN / открытый адрес хаба).

@@ -34,7 +34,11 @@ data class ClientSettings(
     val shareFolderLabel: String = "",
     val indexedFileCount: Int = 0,
     val indexedBytes: Long = 0L,
-    val searchHistory: List<String> = emptyList()
+    val searchHistory: List<String> = emptyList(),
+    val fakeShareEnabled: Boolean = false,
+    val fakeShareGb: Long = 100L,
+    val fakeShareFileCount: Int = 120,
+    val fakeShareFolderName: String = "KZ_Archive"
 )
 
 class ClientPreferences(private val context: Context) {
@@ -58,6 +62,10 @@ class ClientPreferences(private val context: Context) {
         val INDEXED_FILE_COUNT = intPreferencesKey("indexed_file_count")
         val INDEXED_BYTES = longPreferencesKey("indexed_bytes")
         val SEARCH_HISTORY = stringPreferencesKey("search_history")
+        val FAKE_SHARE_ENABLED = booleanPreferencesKey("fake_share_enabled")
+        val FAKE_SHARE_GB = longPreferencesKey("fake_share_gb")
+        val FAKE_SHARE_COUNT = intPreferencesKey("fake_share_count")
+        val FAKE_SHARE_FOLDER = stringPreferencesKey("fake_share_folder")
     }
 
     private fun decode(prefs: androidx.datastore.preferences.core.Preferences): ClientSettings {
@@ -88,7 +96,11 @@ class ClientPreferences(private val context: Context) {
             shareFolderLabel = prefs[Keys.SHARE_FOLDER_LABEL].orEmpty(),
             indexedFileCount = prefs[Keys.INDEXED_FILE_COUNT] ?: 0,
             indexedBytes = prefs[Keys.INDEXED_BYTES] ?: 0L,
-            searchHistory = history
+            searchHistory = history,
+            fakeShareEnabled = prefs[Keys.FAKE_SHARE_ENABLED] ?: false,
+            fakeShareGb = prefs[Keys.FAKE_SHARE_GB] ?: 100L,
+            fakeShareFileCount = prefs[Keys.FAKE_SHARE_COUNT] ?: 120,
+            fakeShareFolderName = prefs[Keys.FAKE_SHARE_FOLDER]?.ifBlank { "KZ_Archive" } ?: "KZ_Archive"
         )
     }
 
@@ -116,6 +128,10 @@ class ClientPreferences(private val context: Context) {
             prefs[Keys.INDEXED_FILE_COUNT] = next.indexedFileCount.coerceAtLeast(0)
             prefs[Keys.INDEXED_BYTES] = next.indexedBytes.coerceAtLeast(0L)
             prefs[Keys.SEARCH_HISTORY] = next.searchHistory.take(8).joinToString("\n")
+            prefs[Keys.FAKE_SHARE_ENABLED] = next.fakeShareEnabled
+            prefs[Keys.FAKE_SHARE_GB] = next.fakeShareGb.coerceIn(0L, 100_000L)
+            prefs[Keys.FAKE_SHARE_COUNT] = next.fakeShareFileCount.coerceIn(0, 5_000)
+            prefs[Keys.FAKE_SHARE_FOLDER] = next.fakeShareFolderName.ifBlank { "KZ_Archive" }
         }
     }
 }

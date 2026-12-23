@@ -2,9 +2,13 @@ package com.example
 
 import android.app.Application
 import com.example.data.local.ClientPreferences
+import com.example.data.local.FakeShareConfig
 import com.example.data.local.HubDatabase
 import com.example.data.local.HubRepository
+import com.example.data.local.ShareCatalog
+import com.example.protocol.ConnectionMode
 import com.example.protocol.HubSessionManager
+import com.example.protocol.PeerServer
 import com.example.protocol.TransferManager
 import com.example.service.BeeDcService
 import kotlinx.coroutines.CoroutineScope
@@ -20,7 +24,11 @@ class BeeDcApplication : Application() {
         private set
     lateinit var clientPreferences: ClientPreferences
         private set
+    lateinit var shareCatalog: ShareCatalog
+        private set
     lateinit var transferManager: TransferManager
+        private set
+    lateinit var peerServer: PeerServer
         private set
     lateinit var sessionManager: HubSessionManager
         private set
@@ -30,9 +38,28 @@ class BeeDcApplication : Application() {
         val database = HubDatabase.getInstance(this)
         hubRepository = HubRepository(database.hubDao())
         clientPreferences = ClientPreferences(this)
+        shareCatalog = ShareCatalog(this)
         transferManager = TransferManager(this)
-        sessionManager = HubSessionManager(transferManager)
+        peerServer = PeerServer(this, shareCatalog)
+        sessionManager = HubSessionManager(transferManager, shareCatalog)
         BeeDcService.ensureChannels(this)
+
+        appScope.launch {
+            val initial = runCatching { clientPreferences.settingsFlow.first() }.getOrNull()
+            if (initial != null) {
+                shareCatalog.loadInitial(
+                    FakeShareConfig(
+                        enabled = initial.fakeShareEnabled,
+                        sizeGb = initial.fakeShareGb,
+                        fileCount = initial.fakeShareFileCount,
+                        folderName = initial.fakeShareFolderName
+                    )
+                )
+                if (initial.connectionMode == ConnectionMode.ACTIVE) {
+                    peerServer.start(initial.activePort, initial.nick)
+                }
+            }
+        }
 
         appScope.launch {
             sessionManager.alerts.collect { alert ->

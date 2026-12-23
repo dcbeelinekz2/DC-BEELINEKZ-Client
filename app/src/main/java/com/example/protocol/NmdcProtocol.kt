@@ -200,6 +200,26 @@ object NmdcProtocol {
     fun buildRevConnectToMe(myNick: String, remoteNick: String): String =
         "\$RevConnectToMe ${sanitizeNick(myNick)} ${sanitizeNick(remoteNick)}|"
 
+    fun buildConnectToMe(targetNick: String, ip: String, port: Int): String =
+        "\$ConnectToMe ${sanitizeNick(targetNick)} $ip:$port|"
+
+    fun buildSearchResult(
+        myNick: String,
+        remotePath: String,
+        sizeBytes: Long,
+        freeSlots: Int,
+        totalSlots: Int,
+        tth: String,
+        hubName: String,
+        targetNick: String? = null
+    ): String {
+        val dcPath = remotePath.replace('/', '\\')
+        val sep = '\u0005'
+        val hubField = if (tth.isNotBlank()) "TTH:$tth" else hubName.ifBlank { "BeeDC" }
+        val suffix = if (targetNick != null) "$sep$targetNick" else ""
+        return "\$SR ${sanitizeNick(myNick)} $dcPath$sep$sizeBytes $freeSlots/$totalSlots$sep$hubField$suffix|"
+    }
+
     fun parseLine(rawLine: String): NmdcEvent? {
         val line = rawLine.trimStart('\r', '\n')
         if (line.isBlank()) return null
@@ -249,6 +269,7 @@ object NmdcProtocol {
             line.startsWith("\$MyINFO \$ALL ") -> parseMyInfo(line)?.let { NmdcEvent.MyInfo(it) }
             line.startsWith("\$To: ") -> parsePrivateMessage(line)
             line.startsWith("\$SR ") -> parseSearchResult(line)?.let { NmdcEvent.SearchResponse(it) }
+            line.startsWith("\$Search ") -> parseIncomingSearch(line)
             line.startsWith("\$RevConnectToMe ") -> {
                 val parts = line.substring(16).trim().split(" ")
                 if (parts.size >= 2) NmdcEvent.RevConnectToMe(parts[0], parts[1]) else null
@@ -412,5 +433,25 @@ object NmdcProtocol {
             tth = tth?.ifBlank { null },
             hubName = cleanHubName
         )
+    }
+
+    private fun parseIncomingSearch(line: String): NmdcEvent.SearchRequest? {
+        // $Search <ip:port|Hub:nick> <sizeRestricted>?<isMaxSize>?<size>?<dataType>?<pattern>
+        val body = line.removePrefix("\$Search ").trim()
+        val space = body.indexOf(' ')
+        if (space <= 0) return null
+        val target = body.substring(0, space)
+        val params = body.substring(space + 1).split('?')
+        if (params.size < 5) return null
+        val minSize = if (params[0] == "T" && params[1] == "F") params[2].toLongOrNull() ?: 0L else 0L
+        val typeCode = params[3].toIntOrNull() ?: 1
+        val fileType = SearchFileType.entries.find { it.nmdcCode == typeCode } ?: SearchFileType.ANY
+        val pattern = params.drop(4).joinToString("?")
+        val terms = if (fileType == SearchFileType.TTH) {
+            listOf(pattern.removePrefix("TTH:"))
+        } else {
+            pattern.split('$').filter { it.isNotBlank() }
+        }
+        return if (terms.isEmpty()) null else NmdcEvent.SearchRequest(target, minSize, fileType, terms)
     }
 }

@@ -1,5 +1,6 @@
 package com.example.protocol
 
+import com.example.data.local.ShareCatalog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -32,7 +33,8 @@ data class HubSessionSummary(
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class HubSessionManager(
-    private val transferManager: TransferManager
+    private val transferManager: TransferManager,
+    private val shareCatalog: ShareCatalog
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -116,6 +118,7 @@ class HubSessionManager(
         val existing = _sessionsMap.value[key]
         val client = existing ?: HubClient(
             sessionKey = key,
+            shareCatalog = shareCatalog,
             onAlert = { _alerts.tryEmit(it) },
             onConnectToMe = { hubKey, myNick, ip, port ->
                 transferManager.handleIncomingConnectToMe(hubKey, myNick, ip, port)

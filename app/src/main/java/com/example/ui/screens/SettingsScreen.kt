@@ -54,15 +54,22 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.data.local.ClientSettings
+import com.example.data.local.ShareCatalogSnapshot
 import com.example.protocol.ConnectionMode
 import com.example.protocol.HubEncoding
 import com.example.protocol.NmdcFormatters
 import com.example.ui.components.BeeStripeRibbon
+import com.example.ui.theme.LocalBeeColors
 import com.example.ui.theme.ThemeMode
+
+private val FakeSharePresetsGb = listOf(50L to "50 ГБ", 250L to "250 ГБ", 1024L to "1 ТБ", 5120L to "5 ТБ")
 
 @Composable
 fun SettingsScreen(
     settings: ClientSettings,
+    shareSnapshot: ShareCatalogSnapshot,
+    peerServerRunning: Boolean,
+    peerServerPort: Int?,
     isIndexingShare: Boolean,
     onSaveProfile: (nick: String, desc: String, email: String, speed: String, shareGb: Long) -> Unit,
     onModeChange: (ConnectionMode) -> Unit,
@@ -75,9 +82,11 @@ fun SettingsScreen(
     onAllowSelfSignedTlsChange: (Boolean) -> Unit,
     onPickShareFolder: (android.net.Uri) -> Unit,
     onClearShareIndex: () -> Unit,
+    onUpdateFakeShare: (enabled: Boolean, sizeGb: Long, fileCount: Int, folderName: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val beeColors = LocalBeeColors.current
     var nick by rememberSaveable { mutableStateOf(settings.nick) }
     var description by rememberSaveable { mutableStateOf(settings.description) }
     var email by rememberSaveable { mutableStateOf(settings.email) }
@@ -85,6 +94,9 @@ fun SettingsScreen(
     var shareGb by rememberSaveable { mutableStateOf(settings.shareGb.toString()) }
     var activeIp by rememberSaveable { mutableStateOf(settings.activeIp) }
     var activePort by rememberSaveable { mutableStateOf(settings.activePort.toString()) }
+    var fakeGb by rememberSaveable { mutableStateOf(settings.fakeShareGb.toString()) }
+    var fakeCount by rememberSaveable { mutableStateOf(settings.fakeShareFileCount.toString()) }
+    var fakeFolder by rememberSaveable { mutableStateOf(settings.fakeShareFolderName) }
 
     val folderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -106,7 +118,16 @@ fun SettingsScreen(
         onBackgroundServiceChange(true)
     }
 
-    LaunchedEffect(settings.nick, settings.description, settings.shareGb, settings.activeIp, settings.activePort) {
+    LaunchedEffect(
+        settings.nick,
+        settings.description,
+        settings.shareGb,
+        settings.activeIp,
+        settings.activePort,
+        settings.fakeShareGb,
+        settings.fakeShareFileCount,
+        settings.fakeShareFolderName
+    ) {
         nick = settings.nick
         description = settings.description
         email = settings.email
@@ -114,6 +135,9 @@ fun SettingsScreen(
         shareGb = settings.shareGb.toString()
         activeIp = settings.activeIp
         activePort = settings.activePort.toString()
+        fakeGb = settings.fakeShareGb.toString()
+        fakeCount = settings.fakeShareFileCount.toString()
+        fakeFolder = settings.fakeShareFolderName
     }
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -225,6 +249,105 @@ fun SettingsScreen(
                         Text(if (settings.shareFolderLabel.isBlank()) "Выбрать папку шары" else "Пересканировать папку")
                     }
                 }
+                if (shareSnapshot.fileListBz2Bytes > 0) {
+                    Text(
+                        text = "Сформированы списки: files.xml (${NmdcFormatters.formatBytes(shareSnapshot.fileListXmlBytes.toLong())}) • files.xml.bz2 (${NmdcFormatters.formatBytes(shareSnapshot.fileListBz2Bytes.toLong())})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = beeColors.online
+                    )
+                }
+            }
+
+            // Virtual / Fake Share Card
+            SettingsCard(title = "Виртуальная (фейковая) шара") {
+                ToggleRow(
+                    title = "Включить виртуальную шару",
+                    subtitle = if (settings.fakeShareEnabled) {
+                        "Активен режим симуляции • +${settings.fakeShareGb} ГБ (${settings.fakeShareFileCount} виртуальных файлов)"
+                    } else {
+                        "Добавляет указанный объём в \$MyINFO / BINF и список files.xml.bz2"
+                    },
+                    checked = settings.fakeShareEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdateFakeShare(
+                            enabled,
+                            fakeGb.toLongOrNull() ?: 100L,
+                            fakeCount.toIntOrNull() ?: 120,
+                            fakeFolder
+                        )
+                    }
+                )
+                if (settings.fakeShareEnabled) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Режим виртуальной шары: файлы отображаются в списке, но реальные байты отдаются только из выбранной SAF-папки.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(FakeSharePresetsGb, key = { it.first }) { (gb, label) ->
+                        FilterChip(
+                            selected = settings.fakeShareGb == gb,
+                            onClick = {
+                                fakeGb = gb.toString()
+                                onUpdateFakeShare(
+                                    settings.fakeShareEnabled,
+                                    gb,
+                                    fakeCount.toIntOrNull() ?: 120,
+                                    fakeFolder
+                                )
+                            },
+                            label = { Text(label) },
+                            modifier = Modifier.height(48.dp)
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = fakeGb,
+                        onValueChange = { fakeGb = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Объём (ГБ)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f).testTag("fake_share_gb_input")
+                    )
+                    OutlinedTextField(
+                        value = fakeCount,
+                        onValueChange = { fakeCount = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Файлов") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                OutlinedTextField(
+                    value = fakeFolder,
+                    onValueChange = { fakeFolder = it },
+                    label = { Text("Название виртуальной папки") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = {
+                        onUpdateFakeShare(
+                            true,
+                            fakeGb.toLongOrNull() ?: 100L,
+                            fakeCount.toIntOrNull() ?: 120,
+                            fakeFolder
+                        )
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.align(Alignment.End).height(48.dp).testTag("apply_fake_share_button")
+                ) {
+                    Text("Применить и пересобрать bz2")
+                }
             }
 
             SettingsCard(title = "Сеть, TLS и фоновый режим") {
@@ -265,7 +388,16 @@ fun SettingsScreen(
                     OutlinedButton(
                         onClick = { onSaveActiveEndpoint(activeIp, activePort) },
                         modifier = Modifier.align(Alignment.End).height(48.dp)
-                    ) { Text("Применить IP/порт") }
+                    ) { Text("Применить и запустить порт") }
+                    Text(
+                        text = if (peerServerRunning && peerServerPort != null) {
+                            "C2C TCP-слушатель активен на порту $peerServerPort (NMDC + ADC)"
+                        } else {
+                            "C2C TCP-слушатель остановлен"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (peerServerRunning) beeColors.online else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 Text("Кодировка по умолчанию", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

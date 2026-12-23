@@ -153,6 +153,12 @@ sealed interface NmdcEvent {
     data class ActionChat(val sender: String, val action: String) : NmdcEvent
     data class PrivateMessage(val recipient: String, val sender: String, val message: String) : NmdcEvent
     data class SearchResponse(val result: SearchResult) : NmdcEvent
+    data class SearchRequest(
+        val target: String,
+        val minSizeBytes: Long,
+        val fileType: SearchFileType,
+        val terms: List<String>
+    ) : NmdcEvent
     data class RevConnectToMe(val remoteNick: String, val targetNick: String) : NmdcEvent
     data class ConnectToMe(val targetNick: String, val ip: String, val port: Int) : NmdcEvent
     data class StatusMessage(val text: String) : NmdcEvent

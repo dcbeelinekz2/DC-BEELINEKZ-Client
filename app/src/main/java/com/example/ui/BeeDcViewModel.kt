@@ -7,9 +7,12 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.ClientPreferences
 import com.example.data.local.ClientSettings
+import com.example.data.local.FakeShareConfig
 import com.example.data.local.FavoriteHubEntity
 import com.example.data.local.HubImportExport
 import com.example.data.local.HubRepository
+import com.example.data.local.ShareCatalog
+import com.example.data.local.ShareCatalogSnapshot
 import com.example.data.local.ShareIndexer
 import com.example.protocol.ChatMessage
 import com.example.protocol.ConnectionMode
@@ -21,6 +24,7 @@ import com.example.protocol.HubSessionSummary
 import com.example.protocol.HubUser
 import com.example.protocol.NmdcFormatters
 import com.example.protocol.NmdcProtocol
+import com.example.protocol.PeerServer
 import com.example.protocol.RawLogEntry
 import com.example.protocol.SearchFileType
 import com.example.protocol.SearchResult
@@ -67,8 +71,14 @@ class BeeDcViewModel(
     private val hubRepository: HubRepository,
     private val clientPreferences: ClientPreferences,
     private val sessionManager: HubSessionManager,
-    private val transferManager: TransferManager
+    private val transferManager: TransferManager,
+    private val shareCatalog: ShareCatalog,
+    private val peerServer: PeerServer
 ) : ViewModel() {
+
+    val shareSnapshot: StateFlow<ShareCatalogSnapshot> = shareCatalog.snapshot
+    val peerServerRunning: StateFlow<Boolean> = peerServer.isRunning
+    val peerServerPort: StateFlow<Int?> = peerServer.listeningPort
 
     val favoriteHubs: StateFlow<List<FavoriteHubEntity>> = hubRepository.favoriteHubs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -157,8 +167,14 @@ class BeeDcViewModel(
         sessionManager.clearUnreadPm(nick)
     }
 
-    private fun effectiveShareBytes(cfg: ClientSettings): Long =
-        if (cfg.indexedBytes > 0L) cfg.indexedBytes else cfg.shareGb * 1024L * 1024L * 1024L
+    private fun effectiveShareBytes(cfg: ClientSettings): Long {
+        val snap = shareCatalog.snapshot.value
+        val catalogBytes = snap.effectiveTotalBytes
+        if (catalogBytes > 0L) return catalogBytes
+        val base = if (cfg.indexedBytes > 0L) cfg.indexedBytes else cfg.shareGb * 1024L * 1024L * 1024L
+        val fake = if (cfg.fakeShareEnabled) cfg.fakeShareGb * 1024L * 1024L * 1024L else 0L
+        return base + fake
+    }
 
     fun connectQuick(rawInput: String = _quickAddressInput.value): Boolean {
         val parsed = NmdcProtocol.parseHubAddress(rawInput)
@@ -387,6 +403,16 @@ class BeeDcViewModel(
             _isIndexingShare.value = true
             try {
                 val res = ShareIndexer.indexTree(context, uri)
+                val cfg = settings.value
+                shareCatalog.setRealFiles(
+                    files = res.files,
+                    fakeConfig = FakeShareConfig(
+                        enabled = cfg.fakeShareEnabled,
+                        sizeGb = cfg.fakeShareGb,
+                        fileCount = cfg.fakeShareFileCount,
+                        folderName = cfg.fakeShareFolderName
+                    )
+                )
                 val computedGb = (res.totalBytes / (1024L * 1024L * 1024L)).coerceAtLeast(0L)
                 clientPreferences.update {
                     it.copy(
@@ -408,10 +434,48 @@ class BeeDcViewModel(
 
     fun clearShareIndex() {
         viewModelScope.launch {
+            val cfg = settings.value
+            shareCatalog.setRealFiles(
+                files = emptyList(),
+                fakeConfig = FakeShareConfig(
+                    enabled = cfg.fakeShareEnabled,
+                    sizeGb = cfg.fakeShareGb,
+                    fileCount = cfg.fakeShareFileCount,
+                    folderName = cfg.fakeShareFolderName
+                )
+            )
             clientPreferences.update {
                 it.copy(shareFolderUri = "", shareFolderLabel = "", indexedFileCount = 0, indexedBytes = 0L)
             }
             emitToast("Индекс шары сброшен")
+        }
+    }
+
+    fun updateFakeShare(enabled: Boolean, sizeGb: Long, fileCount: Int, folderName: String) {
+        val cleanGb = sizeGb.coerceIn(0L, 100_000L)
+        val cleanCount = fileCount.coerceIn(0, 5_000)
+        val cleanFolder = folderName.trim().ifEmpty { "KZ_Archive" }
+        viewModelScope.launch {
+            clientPreferences.update {
+                it.copy(
+                    fakeShareEnabled = enabled,
+                    fakeShareGb = cleanGb,
+                    fakeShareFileCount = cleanCount,
+                    fakeShareFolderName = cleanFolder
+                )
+            }
+            shareCatalog.updateFakeConfig(
+                FakeShareConfig(
+                    enabled = enabled,
+                    sizeGb = cleanGb,
+                    fileCount = cleanCount,
+                    folderName = cleanFolder
+                )
+            )
+            emitToast(
+                if (enabled) "Виртуальная шара активна: $cleanGb ГБ ($cleanCount файлов)"
+                else "Виртуальная шара отключена"
+            )
         }
     }
 
@@ -431,14 +495,28 @@ class BeeDcViewModel(
     }
 
     fun updateConnectionMode(mode: ConnectionMode) {
-        viewModelScope.launch { clientPreferences.update { it.copy(connectionMode = mode) } }
+        viewModelScope.launch {
+            clientPreferences.update { it.copy(connectionMode = mode) }
+            val cfg = settings.value
+            if (mode == ConnectionMode.ACTIVE) {
+                peerServer.start(cfg.activePort, cfg.nick)
+                emitToast("TCP-слушатель запускается на порту ${cfg.activePort}")
+            } else {
+                peerServer.stop()
+                emitToast("TCP-слушатель остановлен (пассивный режим)")
+            }
+        }
     }
 
     fun updateActiveEndpoint(ip: String, portText: String) {
-        val port = portText.toIntOrNull()?.takeIf { it in 1..65535 } ?: 1412
+        val port = portText.toIntOrNull()?.takeIf { it in 1024..65535 } ?: 1412
         viewModelScope.launch {
             clientPreferences.update { it.copy(activeIp = ip.trim(), activePort = port) }
-            emitToast("Параметры активного режима обновлены")
+            val cfg = settings.value
+            if (cfg.connectionMode == ConnectionMode.ACTIVE) {
+                peerServer.start(port, cfg.nick)
+            }
+            emitToast("Активный режим: ${ip.trim().ifBlank { "авто" }}:$port")
         }
     }
 
@@ -479,11 +557,20 @@ class BeeDcViewModel(
         private val hubRepository: HubRepository,
         private val clientPreferences: ClientPreferences,
         private val sessionManager: HubSessionManager,
-        private val transferManager: TransferManager
+        private val transferManager: TransferManager,
+        private val shareCatalog: ShareCatalog,
+        private val peerServer: PeerServer
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return BeeDcViewModel(hubRepository, clientPreferences, sessionManager, transferManager) as T
+            return BeeDcViewModel(
+                hubRepository,
+                clientPreferences,
+                sessionManager,
+                transferManager,
+                shareCatalog,
+                peerServer
+            ) as T
         }
     }
 }

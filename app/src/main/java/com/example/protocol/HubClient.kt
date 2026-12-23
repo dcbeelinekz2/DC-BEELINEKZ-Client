@@ -1,5 +1,6 @@
 package com.example.protocol
 
+import com.example.data.local.ShareCatalog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +40,7 @@ data class HubAlert(
 
 class HubClient(
     val sessionKey: String,
+    private val shareCatalog: ShareCatalog? = null,
     private val onAlert: (HubAlert) -> Unit = {},
     private val onConnectToMe: (hubKey: String, myNick: String, ip: String, port: Int) -> Unit = { _, _, _, _ -> }
 ) {
@@ -316,10 +318,27 @@ class HubClient(
     fun requestRevConnect(remoteNick: String) {
         val cfg = currentConfig ?: return
         if (cfg.address.protocol == HubProtocol.NMDC) {
-            sendRawAsync(NmdcProtocol.buildRevConnectToMe(cfg.nick, remoteNick))
-            appendSystemMessage("Запрошено соединение с $remoteNick (\$RevConnectToMe).")
+            if (cfg.connectionMode == ConnectionMode.ACTIVE && cfg.activeIp.isNotBlank() && cfg.activePort in 1..65535) {
+                sendRawAsync(NmdcProtocol.buildConnectToMe(remoteNick, cfg.activeIp, cfg.activePort))
+                appendSystemMessage("Отправлен \$ConnectToMe к $remoteNick (${cfg.activeIp}:${cfg.activePort}).")
+            } else {
+                sendRawAsync(NmdcProtocol.buildRevConnectToMe(cfg.nick, remoteNick))
+                appendSystemMessage("Запрошено соединение с $remoteNick (\$RevConnectToMe).")
+            }
         } else {
-            appendSystemMessage("Обратное C2C-соединение для $remoteNick доступно в NMDC-хабах.")
+            val targetSid = sidToNick.entries.firstOrNull { it.value.equals(remoteNick, ignoreCase = true) }?.key
+            if (targetSid != null && myAdcSid.isNotEmpty()) {
+                val enc = cfg.address.protocol == HubProtocol.ADCS
+                if (cfg.connectionMode == ConnectionMode.ACTIVE && cfg.activePort in 1..65535) {
+                    sendRawAsync(AdcProtocol.buildConnectToMe(myAdcSid, targetSid, cfg.activePort, encrypted = enc))
+                    appendSystemMessage("Отправлен ADC DCTM к $remoteNick.")
+                } else {
+                    sendRawAsync(AdcProtocol.buildRevConnectToMe(myAdcSid, targetSid, encrypted = enc))
+                    appendSystemMessage("Отправлен ADC DRCM к $remoteNick.")
+                }
+            } else {
+                appendSystemMessage("Не найден ADC SID для $remoteNick.")
+            }
         }
     }
 
@@ -527,6 +546,43 @@ class HubClient(
                 val mapped = event.result.copy(ownerNick = owner, hubName = currentHubName(config))
                 _searchResults.update { if (it.size >= MAX_SEARCH_RESULTS) it else it + mapped }
             }
+            is AdcProtocol.AdcEvent.SearchRequest -> {
+                if (event.fromSid != myAdcSid && myAdcSid.isNotEmpty()) {
+                    val matches = shareCatalog?.searchEntries(
+                        terms = event.terms,
+                        minSizeBytes = event.minSizeBytes,
+                        fileType = event.fileType,
+                        maxResults = 4
+                    ).orEmpty()
+                    matches.forEach { entry ->
+                        sendRawAsync(
+                            AdcProtocol.buildSearchResponse(
+                                mySid = myAdcSid,
+                                targetSid = event.fromSid,
+                                fileName = entry.relativePath,
+                                sizeBytes = entry.sizeBytes,
+                                tth = entry.tth,
+                                freeSlots = 2,
+                                token = event.token
+                            )
+                        )
+                    }
+                }
+            }
+            is AdcProtocol.AdcEvent.ConnectToMe -> {
+                val senderNick = sidToNick[event.fromSid] ?: event.fromSid
+                val peerIp = usersMap[senderNick]?.ip.orEmpty()
+                appendLog(LogDirection.INFO, "ADC DCTM from $senderNick (${event.proto}, port ${event.port})")
+                if (peerIp.isNotBlank() && event.port in 1..65535) {
+                    onConnectToMe(sessionKey, config.nick, peerIp, event.port)
+                }
+            }
+            is AdcProtocol.AdcEvent.RevConnectToMe -> {
+                if (config.connectionMode == ConnectionMode.ACTIVE && myAdcSid.isNotEmpty() && config.activePort in 1..65535) {
+                    val enc = event.proto.startsWith("ADCS", ignoreCase = true)
+                    sendRawAsync(AdcProtocol.buildConnectToMe(myAdcSid, event.fromSid, config.activePort, event.token, enc))
+                }
+            }
             is AdcProtocol.AdcEvent.PasswordRequired -> {
                 appendSystemMessage("ADC-хаб требует пароль для ника ${config.nick}.")
             }
@@ -708,8 +764,39 @@ class HubClient(
                     if (list.size >= MAX_SEARCH_RESULTS) list else list + event.result
                 }
             }
+            is NmdcEvent.SearchRequest -> {
+                val targetNick = if (event.target.startsWith("Hub:")) event.target.removePrefix("Hub:") else null
+                if (targetNick != config.nick) {
+                    val matches = shareCatalog?.searchEntries(
+                        terms = event.terms,
+                        minSizeBytes = event.minSizeBytes,
+                        fileType = event.fileType,
+                        maxResults = 4
+                    ).orEmpty()
+                    matches.forEach { entry ->
+                        sendRawAsync(
+                            NmdcProtocol.buildSearchResult(
+                                myNick = config.nick,
+                                remotePath = entry.relativePath,
+                                sizeBytes = entry.sizeBytes,
+                                freeSlots = 2,
+                                totalSlots = 2,
+                                tth = entry.tth,
+                                hubName = currentHubName(config),
+                                targetNick = targetNick
+                            )
+                        )
+                    }
+                }
+            }
             is NmdcEvent.RevConnectToMe -> {
                 appendLog(LogDirection.INFO, "Peer ${event.remoteNick} requested reverse connect")
+                if (config.connectionMode == ConnectionMode.ACTIVE &&
+                    config.activeIp.isNotBlank() &&
+                    config.activePort in 1..65535
+                ) {
+                    sendRawAsync(NmdcProtocol.buildConnectToMe(event.remoteNick, config.activeIp, config.activePort))
+                }
             }
             is NmdcEvent.ConnectToMe -> {
                 appendLog(LogDirection.INFO, "ConnectToMe -> ${event.ip}:${event.port}")

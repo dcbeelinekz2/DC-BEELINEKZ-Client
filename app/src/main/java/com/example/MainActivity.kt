@@ -102,7 +102,9 @@ class MainActivity : ComponentActivity() {
             hubRepository = app.hubRepository,
             clientPreferences = app.clientPreferences,
             sessionManager = app.sessionManager,
-            transferManager = app.transferManager
+            transferManager = app.transferManager,
+            shareCatalog = app.shareCatalog,
+            peerServer = app.peerServer
         )
     }
 
@@ -169,6 +171,9 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
     val searchAllHubs by viewModel.searchAllHubs.collectAsStateWithLifecycle()
     val transfers by viewModel.transfers.collectAsStateWithLifecycle()
     val isIndexingShare by viewModel.isIndexingShare.collectAsStateWithLifecycle()
+    val shareSnapshot by viewModel.shareSnapshot.collectAsStateWithLifecycle()
+    val peerServerRunning by viewModel.peerServerRunning.collectAsStateWithLifecycle()
+    val peerServerPort by viewModel.peerServerPort.collectAsStateWithLifecycle()
 
     val activeTransferCount = transfers.count {
         it.status == TransferStatus.QUEUED ||
@@ -415,6 +420,9 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
                         composable(ROUTE_SETTINGS) {
                             SettingsScreen(
                                 settings = settings,
+                                shareSnapshot = shareSnapshot,
+                                peerServerRunning = peerServerRunning,
+                                peerServerPort = peerServerPort,
                                 isIndexingShare = isIndexingShare,
                                 onSaveProfile = viewModel::updateProfileSettings,
                                 onModeChange = viewModel::updateConnectionMode,
@@ -428,7 +436,8 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
                                 },
                                 onAllowSelfSignedTlsChange = viewModel::updateAllowSelfSignedTls,
                                 onPickShareFolder = { uri -> viewModel.indexShareFolder(context, uri) },
-                                onClearShareIndex = viewModel::clearShareIndex
+                                onClearShareIndex = viewModel::clearShareIndex,
+                                onUpdateFakeShare = viewModel::updateFakeShare
                             )
                         }
 

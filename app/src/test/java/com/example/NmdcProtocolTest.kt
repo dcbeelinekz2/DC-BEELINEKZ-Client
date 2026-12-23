@@ -137,4 +137,52 @@ class NmdcProtocolTest {
         assertEquals(sample, AdcProtocol.decodeAutoBytes(utfBytes))
         assertEquals(sample, AdcProtocol.decodeAutoBytes(cp1251Bytes))
     }
+
+    @Test
+    fun shareCatalog_generatesVirtualEntriesXmlAndValidBzip2() {
+        val cfg = com.example.data.local.FakeShareConfig(
+            enabled = true,
+            sizeGb = 10L,
+            fileCount = 5,
+            folderName = "TestArchive"
+        )
+        val entries = com.example.data.local.ShareCatalog.generateVirtualEntries(cfg)
+        assertEquals(5, entries.size)
+        assertEquals(10L * 1024L * 1024L * 1024L, entries.sumOf { it.sizeBytes })
+        assertTrue(entries.all { it.isVirtual && it.relativePath.startsWith("TestArchive/") })
+
+        val xml = com.example.data.local.ShareCatalog.buildFilesXml(entries)
+        assertTrue(xml.contains("<FileListing"))
+        assertTrue(xml.contains("TestArchive"))
+
+        val bz2 = com.example.data.local.ShareCatalog.compressBzip2(xml.toByteArray(Charsets.UTF_8))
+        assertTrue(bz2.size > 4)
+        // BZip2 stream magic header: "BZh"
+        assertEquals('B'.code.toByte(), bz2[0])
+        assertEquals('Z'.code.toByte(), bz2[1])
+        assertEquals('h'.code.toByte(), bz2[2])
+    }
+
+    @Test
+    fun nmdcAndAdc_parseIncomingSearchAndCtmCommands() {
+        val searchReq = NmdcProtocol.parseLine("\$Search Hub:Peer1 T?F?1024?7?Almaty\$hd") as? NmdcEvent.SearchRequest
+        assertNotNull(searchReq)
+        assertEquals("Hub:Peer1", searchReq!!.target)
+        assertEquals(1024L, searchReq.minSizeBytes)
+        assertEquals(SearchFileType.VIDEO, searchReq.fileType)
+        assertEquals(listOf("Almaty", "hd"), searchReq.terms)
+
+        val sr = NmdcProtocol.buildSearchResult("BeeDC", "KZ/Clip.mkv", 555L, 2, 2, "TTH123", "Almaty", "Peer1")
+        assertTrue(sr.startsWith("\$SR BeeDC KZ\\Clip.mkv"))
+
+        val ctm = AdcProtocol.parseLine("DCTM AAAA BBBB ADCS/0.10 1412 TOK9") as? AdcProtocol.AdcEvent.ConnectToMe
+        assertNotNull(ctm)
+        assertEquals("AAAA", ctm!!.fromSid)
+        assertEquals(1412, ctm.port)
+        assertEquals("ADCS/0.10", ctm.proto)
+
+        val rcm = AdcProtocol.parseLine("DRCM AAAA BBBB ADC/1.0 TOK7") as? AdcProtocol.AdcEvent.RevConnectToMe
+        assertNotNull(rcm)
+        assertEquals("TOK7", rcm!!.token)
+    }
 }
