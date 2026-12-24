@@ -18,9 +18,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 class BeeDcApplication : Application() {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val pinnedKeyprintsCache = ConcurrentHashMap<String, String>()
 
     lateinit var hubRepository: HubRepository
         private set
@@ -37,6 +39,21 @@ class BeeDcApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        AppDebugLog.initRuntimeDiagnostics(
+            context = this,
+            versionName = BuildConfig.VERSION_NAME,
+            versionCode = BuildConfig.VERSION_CODE
+        ) {
+            val activeHubs = sessionManager.activeConnectedCount.value
+            val port = peerServer.listeningPort.value
+            val share = shareCatalog.snapshot.value
+            mapOf(
+                "hubsOnline" to activeHubs.toString(),
+                "peerServer" to if (peerServer.isRunning.value && port != null) "listening:$port" else "stopped",
+                "shareFiles" to share.effectiveFileCount.toString(),
+                "transfers" to transferManager.items.value.size.toString()
+            )
+        }
         AppDebugLog.installCrashHandler()
         val database = HubDatabase.getInstance(this)
         hubRepository = HubRepository(database.hubDao())
@@ -44,12 +61,31 @@ class BeeDcApplication : Application() {
         shareCatalog = ShareCatalog(this)
         transferManager = TransferManager(this)
         peerServer = PeerServer(this, shareCatalog, transferManager)
-        sessionManager = HubSessionManager(transferManager, shareCatalog)
+        sessionManager = HubSessionManager(
+            transferManager = transferManager,
+            shareCatalog = shareCatalog,
+            getPinnedKeyprint = { key -> pinnedKeyprintsCache[key] },
+            onKeyprintPinned = { key, fp ->
+                pinnedKeyprintsCache[key] = fp
+                appScope.launch {
+                    runCatching {
+                        clientPreferences.update { current ->
+                            current.copy(pinnedKeyprints = current.pinnedKeyprints + (key to fp))
+                        }
+                    }.onFailure {
+                        AppDebugLog.error("TLS", "Не удалось сохранить keyprint для $key", it)
+                    }
+                }
+            }
+        )
         BeeDcService.ensureChannels(this)
 
         appScope.launch {
-            val initial = runCatching { clientPreferences.settingsFlow.first() }.getOrNull()
+            val initial = runCatching { clientPreferences.settingsFlow.first() }
+                .onFailure { AppDebugLog.error("Prefs", "Ошибка чтения начальных настроек", it) }
+                .getOrNull()
             if (initial != null) {
+                pinnedKeyprintsCache.putAll(initial.pinnedKeyprints)
                 AppDebugLog.isDebugEnabled = initial.debugModeEnabled
                 BeeSoundEffects.enabled = initial.soundEffectsEnabled
                 shareCatalog.loadInitial(

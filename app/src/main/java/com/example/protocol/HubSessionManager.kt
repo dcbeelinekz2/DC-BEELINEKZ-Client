@@ -34,7 +34,9 @@ data class HubSessionSummary(
 @OptIn(ExperimentalCoroutinesApi::class)
 class HubSessionManager(
     private val transferManager: TransferManager,
-    private val shareCatalog: ShareCatalog
+    private val shareCatalog: ShareCatalog,
+    private val getPinnedKeyprint: (hubKey: String) -> String? = { null },
+    private val onKeyprintPinned: (hubKey: String, keyprint: String) -> Unit = { _, _ -> }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -127,7 +129,9 @@ class HubSessionManager(
             onPassivePeerBlocked = { peerNick, reason -> transferManager.failQueuedForPeer(peerNick, reason) },
             onConnectToMe = { hubKey, myNick, ip, port, preferredPeer, isAdc ->
                 transferManager.handleIncomingConnectToMe(hubKey, myNick, ip, port, preferredPeer, isAdc)
-            }
+            },
+            getPinnedKeyprint = getPinnedKeyprint,
+            onKeyprintPinned = onKeyprintPinned
         ).also { created ->
             _sessionsMap.update { it + (key to created) }
         }

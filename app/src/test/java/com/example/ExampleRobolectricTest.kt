@@ -44,4 +44,23 @@ class ExampleRobolectricTest {
     val matches = parsed.root.searchAll("Video_item_0001")
     org.junit.Assert.assertEquals(1, matches.size)
   }
+
+  @Test
+  fun `public hub list loader parses xml hubs with nmdcs and adcs`() {
+    val xml = """
+      <?xml version="1.0" encoding="utf-8"?>
+      <Hublist Name="Demo">
+        <Hubs>
+          <Hub Name="Almaty TLS" Address="nmdcs://almaty.hub.kz:411" Description="KZ local" Users="120" Shared="549755813888" Country="KZ" />
+          <Hub Name="Global ADCS" Server="adcs://world.hub:2781" Description="Secure ADC" Users="340" Shared="1099511627776" Country="EU" />
+        </Hubs>
+      </Hublist>
+    """.trimIndent()
+    val hubs = com.example.data.local.PublicHubListLoader.parseXml(xml)
+    org.junit.Assert.assertEquals(2, hubs.size)
+    org.junit.Assert.assertEquals(com.example.protocol.HubProtocol.NMDCS, hubs[0].protocol)
+    org.junit.Assert.assertEquals(120, hubs[0].users)
+    org.junit.Assert.assertEquals("KZ", hubs[0].country)
+    org.junit.Assert.assertEquals(com.example.protocol.HubProtocol.ADCS, hubs[1].protocol)
+  }
 }

@@ -69,12 +69,12 @@ import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.DebugLogScreen
 import com.example.ui.screens.FileListScreen
 import com.example.ui.screens.HubsScreen
+import com.example.ui.screens.PublicHubsScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TransfersScreen
 import com.example.ui.screens.UsersScreen
 import com.example.ui.theme.BeeDcTheme
-import com.example.util.DebugLevel
 
 const val ROUTE_HUBS = "hubs"
 const val ROUTE_CHAT = "chat"
@@ -84,6 +84,7 @@ const val ROUTE_SETTINGS = "settings"
 const val ROUTE_TRANSFERS = "transfers"
 const val ROUTE_FILE_LIST = "file_list"
 const val ROUTE_DEBUG_LOG = "debug_log"
+const val ROUTE_PUBLIC_HUBS = "public_hubs"
 
 private data class BeeDestination(
     val route: String,
@@ -134,6 +135,7 @@ class MainActivity : ComponentActivity() {
     private fun handleIntentUri(intent: Intent?) {
         val data = intent?.dataString ?: return
         if (data.startsWith("dchub://", ignoreCase = true) ||
+            data.startsWith("nmdcs://", ignoreCase = true) ||
             data.startsWith("adc://", ignoreCase = true) ||
             data.startsWith("adcs://", ignoreCase = true)
         ) {
@@ -183,13 +185,18 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
     val isLoadingFileList by viewModel.isLoadingFileList.collectAsStateWithLifecycle()
     val fileListError by viewModel.fileListError.collectAsStateWithLifecycle()
     val debugLogs by viewModel.debugLogs.collectAsStateWithLifecycle()
-    val debugErrorCount = debugLogs.count { it.level == DebugLevel.ERROR || it.level == DebugLevel.CRASH }
+    val debugErrorCount = remember(debugLogs) { debugLogs.count { it.isErrorOrCrash } }
     val updateCheckResult by viewModel.updateCheckResult.collectAsStateWithLifecycle()
+    val publicHubs by viewModel.publicHubs.collectAsStateWithLifecycle()
+    val isLoadingPublicHubs by viewModel.isLoadingPublicHubs.collectAsStateWithLifecycle()
+    val publicHubsError by viewModel.publicHubsError.collectAsStateWithLifecycle()
 
-    val activeTransferCount = transfers.count {
-        it.status == TransferStatus.QUEUED ||
-            it.status == TransferStatus.CONNECTING ||
-            it.status == TransferStatus.DOWNLOADING
+    val activeTransferCount = remember(transfers) {
+        transfers.count {
+            it.status == TransferStatus.QUEUED ||
+                it.status == TransferStatus.CONNECTING ||
+                it.status == TransferStatus.DOWNLOADING
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -222,7 +229,12 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
-                if (!useRail && currentRoute != ROUTE_TRANSFERS && currentRoute != ROUTE_FILE_LIST && currentRoute != ROUTE_DEBUG_LOG) {
+                if (!useRail &&
+                    currentRoute != ROUTE_TRANSFERS &&
+                    currentRoute != ROUTE_FILE_LIST &&
+                    currentRoute != ROUTE_DEBUG_LOG &&
+                    currentRoute != ROUTE_PUBLIC_HUBS
+                ) {
                     NavigationBar(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         tonalElevation = 2.dp
@@ -322,6 +334,7 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
                                 onDisconnect = viewModel::disconnect,
                                 onOpenChat = { navigateTo(ROUTE_CHAT) },
                                 onOpenTransfers = { navController.navigate(ROUTE_TRANSFERS) },
+                                onOpenPublicHubs = { navController.navigate(ROUTE_PUBLIC_HUBS) },
                                 onImportHubs = viewModel::importHubsContent,
                                 onExportJsonProvider = viewModel::exportHubsJson,
                                 onExportXmlProvider = viewModel::exportHubsXml,
@@ -474,6 +487,7 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
                                 onBack = { navController.popBackStack() },
                                 onCancel = viewModel::cancelTransfer,
                                 onRetry = viewModel::retryTransfer,
+                                onRetryAllFailed = viewModel::retryAllFailedTransfers,
                                 onRemove = viewModel::removeTransfer,
                                 onClearCompleted = viewModel::clearCompletedTransfers,
                                 onOpenFileList = { item ->
@@ -505,6 +519,23 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
                                 onClear = viewModel::clearDebugLogs,
                                 onBack = { navController.popBackStack() },
                                 onToast = viewModel::emitToast
+                            )
+                        }
+
+                        composable(ROUTE_PUBLIC_HUBS) {
+                            PublicHubsScreen(
+                                hubListUrl = settings.publicHubListUrl,
+                                hubs = publicHubs,
+                                isLoading = isLoadingPublicHubs,
+                                errorMessage = publicHubsError,
+                                onLoadList = viewModel::loadPublicHubList,
+                                onConnectHub = { entry ->
+                                    if (viewModel.connectQuick(entry.server)) {
+                                        navigateTo(ROUTE_CHAT)
+                                    }
+                                },
+                                onSaveFavorite = viewModel::savePublicHubToFavorites,
+                                onBack = { navController.popBackStack() }
                             )
                         }
                     }

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -118,6 +119,7 @@ fun HubsScreen(
     onDisconnect: () -> Unit,
     onOpenChat: () -> Unit,
     onOpenTransfers: () -> Unit,
+    onOpenPublicHubs: () -> Unit,
     onImportHubs: (String) -> Unit,
     onExportJsonProvider: () -> String,
     onExportXmlProvider: () -> String,
@@ -281,6 +283,18 @@ fun HubsScreen(
                         ) {
                             Text("JSON", maxLines = 1)
                         }
+                    }
+                }
+
+                item(key = "public_hubs_entry") {
+                    OutlinedButton(
+                        onClick = onOpenPublicHubs,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("open_public_hubs_button")
+                    ) {
+                        Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Публичные хабы (XML / XML.BZ2)")
                     }
                 }
 

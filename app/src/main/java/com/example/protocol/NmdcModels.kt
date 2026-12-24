@@ -36,6 +36,7 @@ data class ParsedHubAddress(
     val dchubUri: String
         get() = when (protocol) {
             HubProtocol.NMDC -> "dchub://$host:$port"
+            HubProtocol.NMDCS -> "nmdcs://$host:$port"
             HubProtocol.ADC -> "adc://$host:$port"
             HubProtocol.ADCS -> "adcs://$host:$port"
         }
@@ -51,7 +52,9 @@ sealed interface HubConnectionState {
         val hubTopic: String = "",
         val nick: String,
         val encoding: HubEncoding,
-        val connectedAtMillis: Long = System.currentTimeMillis()
+        val connectedAtMillis: Long = System.currentTimeMillis(),
+        val tlsKeyprint: String = "",
+        val keyprintChanged: Boolean = false
     ) : HubConnectionState
     data class Error(val message: String, val address: ParsedHubAddress? = null) : HubConnectionState
 }

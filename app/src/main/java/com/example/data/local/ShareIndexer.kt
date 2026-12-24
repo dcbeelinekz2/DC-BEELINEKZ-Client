@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import com.example.protocol.AdcProtocol
+import com.example.util.AppDebugLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -78,6 +79,13 @@ object ShareIndexer {
                         }
                     }
                 }
+            }.onFailure { err ->
+                AppDebugLog.error(
+                    tag = "ShareIndexer",
+                    message = "Не удалось прочитать папку шары: ${err.message}",
+                    throwable = err,
+                    context = mapOf("path" to prefixPath.ifEmpty { rootLabel }, "depth" to depth.toString())
+                )
             }
         }
 

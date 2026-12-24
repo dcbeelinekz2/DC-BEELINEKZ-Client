@@ -138,7 +138,7 @@ fun MultiHubTabStrip(
                             .clip(CircleShape)
                             .background(dotColor)
                     )
-                    if (session.protocol == HubProtocol.ADCS) {
+                    if (session.protocol.isTls()) {
                         Icon(
                             imageVector = Icons.Rounded.Lock,
                             contentDescription = "TLS",

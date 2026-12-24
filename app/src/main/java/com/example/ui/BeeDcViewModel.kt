@@ -14,6 +14,8 @@ import com.example.data.local.FileListParser
 import com.example.data.local.HubImportExport
 import com.example.data.local.HubRepository
 import com.example.data.local.ParsedFileList
+import com.example.data.local.PublicHubEntry
+import com.example.data.local.PublicHubListLoader
 import com.example.data.local.ShareCatalog
 import com.example.data.local.ShareCatalogSnapshot
 import com.example.data.local.ShareIndexer
@@ -158,6 +160,15 @@ class BeeDcViewModel(
     private val _updateCheckResult = MutableStateFlow<UpdateCheckResult>(UpdateCheckResult.Idle)
     val updateCheckResult: StateFlow<UpdateCheckResult> = _updateCheckResult.asStateFlow()
 
+    private val _publicHubs = MutableStateFlow<List<PublicHubEntry>>(emptyList())
+    val publicHubs: StateFlow<List<PublicHubEntry>> = _publicHubs.asStateFlow()
+
+    private val _isLoadingPublicHubs = MutableStateFlow(false)
+    val isLoadingPublicHubs: StateFlow<Boolean> = _isLoadingPublicHubs.asStateFlow()
+
+    private val _publicHubsError = MutableStateFlow<String?>(null)
+    val publicHubsError: StateFlow<String?> = _publicHubsError.asStateFlow()
+
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 12)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
@@ -204,7 +215,7 @@ class BeeDcViewModel(
     fun connectQuick(rawInput: String = _quickAddressInput.value): Boolean {
         val parsed = NmdcProtocol.parseHubAddress(rawInput)
         if (parsed == null) {
-            emitToast("Неверный адрес. Поддерживаются dchub://, adc://, adcs://")
+            emitToast("Неверный адрес. Поддерживаются dchub://, nmdcs://, adc://, adcs://")
             return false
         }
         val cfg = settings.value
@@ -283,7 +294,7 @@ class BeeDcViewModel(
     ): Boolean {
         val parsed = NmdcProtocol.parseHubAddress(address)
         if (parsed == null) {
-            emitToast("Укажите корректный адрес (dchub://, adc:// или adcs://)")
+            emitToast("Укажите корректный адрес (dchub://, nmdcs://, adc:// или adcs://)")
             return false
         }
         val cleanName = name.trim().ifEmpty { parsed.display }
@@ -315,8 +326,9 @@ class BeeDcViewModel(
     fun importHubsContent(rawText: String) {
         viewModelScope.launch {
             val imported = runCatching { HubImportExport.importFromText(rawText) }
-                .getOrElse {
-                    emitToast("Ошибка чтения файла: ${it.message}")
+                .getOrElse { err ->
+                    AppDebugLog.error("HubImport", "Ошибка чтения файла хабов: ${err.message}", err)
+                    emitToast("Ошибка чтения файла: ${err.message}")
                     return@launch
                 }
             if (imported.isEmpty()) {
@@ -541,6 +553,14 @@ class BeeDcViewModel(
         val item = transfers.value.find { it.id == id }
         if (item != null) sessionManager.requestRevConnect(item.peerNick)
     }
+    fun retryAllFailedTransfers() {
+        val retried = transferManager.retryAllFailed()
+        if (retried.isEmpty()) return
+        retried.map { it.peerNick }.distinct().forEach { peer ->
+            sessionManager.requestRevConnect(peer)
+        }
+        emitToast("Повтор запущен для ${retried.size} файлов")
+    }
     fun removeTransfer(id: Long) = transferManager.remove(id)
     fun clearCompletedTransfers() = transferManager.clearCompleted()
 
@@ -571,6 +591,12 @@ class BeeDcViewModel(
                 }
                 emitToast("Проиндексировано: ${res.fileCount} файлов (${NmdcFormatters.formatBytes(res.totalBytes)})")
             } catch (e: Exception) {
+                AppDebugLog.error(
+                    tag = "ShareIndexer",
+                    message = "Ошибка сканирования папки: ${e.message}",
+                    throwable = e,
+                    context = mapOf("uri" to uri.toString())
+                )
                 emitToast("Ошибка сканирования папки: ${e.message}")
             } finally {
                 _isIndexingShare.value = false
@@ -740,6 +766,45 @@ class BeeDcViewModel(
             if (enabled) BeeDcService.start(context) else BeeDcService.stop(context)
             emitToast(if (enabled) "Фоновая служба включена" else "Фоновая служба остановлена")
         }
+    }
+
+    fun loadPublicHubList(rawUrl: String) {
+        val clean = rawUrl.trim()
+        if (!clean.startsWith("https://", ignoreCase = true)) {
+            _publicHubsError.value = "Укажите корректный HTTPS-адрес списка (.xml или .xml.bz2)."
+            return
+        }
+        viewModelScope.launch {
+            _isLoadingPublicHubs.value = true
+            _publicHubsError.value = null
+            clientPreferences.update { it.copy(publicHubListUrl = clean) }
+            try {
+                val list = PublicHubListLoader.fetch(clean)
+                _publicHubs.value = list
+                if (list.isEmpty()) {
+                    _publicHubsError.value = "Список пуст или формат не распознан."
+                } else {
+                    emitToast("Загружено публичных хабов: ${list.size}")
+                }
+            } catch (e: Exception) {
+                _publicHubsError.value = "Ошибка загрузки: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                _isLoadingPublicHubs.value = false
+            }
+        }
+    }
+
+    fun savePublicHubToFavorites(entry: PublicHubEntry) {
+        saveFavoriteHub(
+            existingId = 0L,
+            name = entry.name,
+            address = entry.server,
+            city = entry.country.ifBlank { "Другой" },
+            description = entry.description,
+            encoding = HubEncoding.AUTO,
+            nickOverride = "",
+            password = ""
+        )
     }
 
     fun emitToast(message: String) {

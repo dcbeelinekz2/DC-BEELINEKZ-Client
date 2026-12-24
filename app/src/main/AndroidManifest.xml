@@ -33,6 +33,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="dchub" />
+                <data android:scheme="nmdcs" />
                 <data android:scheme="adc" />
                 <data android:scheme="adcs" />
             </intent-filter>

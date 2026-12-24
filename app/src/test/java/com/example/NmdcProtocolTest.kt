@@ -34,6 +34,14 @@ class NmdcProtocolTest {
         assertEquals(2782, adcs?.port)
         assertEquals(HubProtocol.ADCS, adcs?.protocol)
 
+        val nmdcs = NmdcProtocol.parseHubAddress("nmdcs://tls.hub.kz")
+        assertNotNull(nmdcs)
+        assertEquals(411, nmdcs?.port)
+        assertEquals(HubProtocol.NMDCS, nmdcs?.protocol)
+        assertTrue(nmdcs!!.protocol.isTls())
+        assertTrue(nmdcs.protocol.isNmdcFamily())
+        assertEquals("nmdcs://tls.hub.kz:411", nmdcs.dchubUri)
+
         val bare = NmdcProtocol.parseHubAddress("192.168.1.50")
         assertNotNull(bare)
         assertEquals("192.168.1.50", bare?.host)
@@ -209,10 +217,28 @@ class NmdcProtocolTest {
         com.example.util.AppDebugLog.isDebugEnabled = false
         com.example.util.AppDebugLog.info("Test", "ignored info")
         com.example.util.AppDebugLog.warn("Test", "visible warning")
-        com.example.util.AppDebugLog.error("Test", "visible error")
+        val root = java.io.IOException("socket reset")
+        val wrap = IllegalStateException("transfer failed", root)
+        val ctx = mapOf("peer" to "AstanaPeer", "hub" to "dchub://hub.kz")
+        com.example.util.AppDebugLog.error("Transfer", "visible error", wrap, context = ctx)
+        com.example.util.AppDebugLog.error("Transfer", "visible error", wrap, context = ctx)
+
         val entries = com.example.util.AppDebugLog.entries.value
         assertEquals(2, entries.size)
-        assertTrue(com.example.util.AppDebugLog.exportText().contains("visible error"))
+        val errEntry = entries.first { it.isErrorOrCrash }
+        assertEquals(2, errEntry.occurrences)
+        assertTrue(errEntry.causeChain.any { it.contains("socket reset") })
+        assertEquals("AstanaPeer", errEntry.context["peer"])
+
+        val errorsOnly = com.example.util.AppDebugLog.exportText(errorsOnly = true)
+        assertTrue(errorsOnly.contains("Error Summary"))
+        assertTrue(errorsOnly.contains("[x2]"))
+        assertTrue(errorsOnly.contains("peer=AstanaPeer"))
+        assertTrue(!errorsOnly.contains("visible warning"))
+
+        val full = com.example.util.AppDebugLog.exportText(errorsOnly = false)
+        assertTrue(full.contains("visible warning"))
+        assertTrue(full.contains("visible error"))
         com.example.util.AppDebugLog.clear()
     }
 

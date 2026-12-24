@@ -26,7 +26,7 @@ data class BbCodeSegmentLink(
 object BbCodeParser {
     private val TagRegex = Regex("\\[(/?)(b|i|u|s|color|size|url|code|quote)(?:=([^\\]]+))?]", RegexOption.IGNORE_CASE)
     private val BareLinkRegex = Regex(
-        "(magnet:\\?[^\\s\\]]+|dchub://[^\\s\\]]+|adcs?://[^\\s\\]]+|https?://[^\\s\\]]+)",
+        "(magnet:\\?[^\\s\\]]+|dchub://[^\\s\\]]+|nmdcs?://[^\\s\\]]+|adcs?://[^\\s\\]]+|https?://[^\\s\\]]+)",
         RegexOption.IGNORE_CASE
     )
 

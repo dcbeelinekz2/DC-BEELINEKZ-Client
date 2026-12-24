@@ -24,6 +24,10 @@ object NmdcProtocol {
                 protocol = HubProtocol.NMDC
                 trimmed.substring(8)
             }
+            trimmed.startsWith("nmdcs://", ignoreCase = true) -> {
+                protocol = HubProtocol.NMDCS
+                trimmed.substring(8)
+            }
             trimmed.startsWith("nmdc://", ignoreCase = true) -> {
                 protocol = HubProtocol.NMDC
                 trimmed.substring(7)

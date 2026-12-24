@@ -63,6 +63,7 @@ import com.example.protocol.TransferStatus
 import com.example.ui.components.BeeStripeRibbon
 import com.example.ui.components.NetworkEmptyState
 import com.example.ui.theme.LocalBeeColors
+import com.example.util.AppDebugLog
 import java.io.File
 
 private enum class TransferFilter(val label: String) {
@@ -78,6 +79,7 @@ fun TransfersScreen(
     onBack: () -> Unit,
     onCancel: (Long) -> Unit,
     onRetry: (Long) -> Unit,
+    onRetryAllFailed: () -> Unit,
     onRemove: (Long) -> Unit,
     onClearCompleted: () -> Unit,
     onOpenFileList: (TransferItem) -> Unit,
@@ -87,13 +89,17 @@ fun TransfersScreen(
     val context = LocalContext.current
     var activeFilter by rememberSaveable { mutableStateOf(TransferFilter.ALL) }
 
-    val activeCount = transfers.count {
-        it.status == TransferStatus.DOWNLOADING || it.status == TransferStatus.CONNECTING || it.status == TransferStatus.QUEUED
+    val activeCount = remember(transfers) {
+        transfers.count {
+            it.status == TransferStatus.DOWNLOADING || it.status == TransferStatus.CONNECTING || it.status == TransferStatus.QUEUED
+        }
     }
-    val completedCount = transfers.count { it.status == TransferStatus.COMPLETED }
-    val failedCount = transfers.count { it.status == TransferStatus.FAILED }
-    val totalSpeed = transfers.sumOf {
-        if (it.status == TransferStatus.DOWNLOADING) it.speedBytesPerSec else 0L
+    val completedCount = remember(transfers) { transfers.count { it.status == TransferStatus.COMPLETED } }
+    val failedCount = remember(transfers) { transfers.count { it.status == TransferStatus.FAILED } }
+    val totalSpeed = remember(transfers) {
+        transfers.sumOf {
+            if (it.status == TransferStatus.DOWNLOADING) it.speedBytesPerSec else 0L
+        }
     }
 
     val visibleTransfers = remember(transfers, activeFilter) {
@@ -143,13 +149,24 @@ fun TransfersScreen(
                         )
                     }
                 }
-                if (transfers.any { it.status == TransferStatus.COMPLETED || it.status == TransferStatus.CANCELLED }) {
-                    IconButton(onClick = onClearCompleted) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteSweep,
-                            contentDescription = "Очистить завершённые",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (failedCount > 0) {
+                        IconButton(onClick = onRetryAllFailed, modifier = Modifier.testTag("retry_all_failed_button")) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Повторить все ошибки",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    if (transfers.any { it.status == TransferStatus.COMPLETED || it.status == TransferStatus.CANCELLED }) {
+                        IconButton(onClick = onClearCompleted) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteSweep,
+                                contentDescription = "Очистить завершённые",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -248,8 +265,14 @@ fun TransfersScreen(
                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                         }
                                         context.startActivity(Intent.createChooser(shareIntent, item.fileName))
-                                    }.onFailure {
-                                        onToast("Не удалось открыть файл: ${it.message}")
+                                    }.onFailure { err ->
+                                        AppDebugLog.error(
+                                            tag = "TransferShare",
+                                            message = "Не удалось открыть файл ${item.fileName}",
+                                            throwable = err,
+                                            context = mapOf("path" to path)
+                                        )
+                                        onToast("Не удалось открыть файл: ${err.message}")
                                     }
                                 }
                             }

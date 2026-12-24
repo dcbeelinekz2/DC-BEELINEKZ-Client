@@ -7,11 +7,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -53,7 +56,7 @@ data class TransferItem(
 }
 
 /**
- * Manages the local download queue and real NMDC Client-to-Client (C2C) TCP transfers.
+ * Manages the local download queue and real NMDC / ADC Client-to-Client (C2C) TCP transfers.
  */
 class TransferManager(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -122,7 +125,11 @@ class TransferManager(context: Context) {
             }
         }
         if (affected.isNotEmpty()) {
-            AppDebugLog.warn("Transfer", "Отмена загрузки у $peerNick: $reason")
+            AppDebugLog.warn(
+                tag = "Transfer",
+                message = "Отмена загрузки у $peerNick: $reason",
+                context = mapOf("peer" to peerNick, "count" to affected.size.toString())
+            )
         }
     }
 
@@ -139,7 +146,11 @@ class TransferManager(context: Context) {
         isAdc: Boolean = false
     ) {
         if (port !in 1..65535 || ip.isBlank()) {
-            AppDebugLog.warn("Transfer", "Некорректный адрес C2C: $ip:$port (peer=${preferredPeerNick.orEmpty()})")
+            AppDebugLog.warn(
+                tag = "Transfer",
+                message = "Некорректный адрес C2C: $ip:$port",
+                context = mapOf("hub" to hubKey, "peer" to preferredPeerNick.orEmpty())
+            )
             return
         }
         val preferred = if (!preferredPeerNick.isNullOrBlank()) {
@@ -176,16 +187,22 @@ class TransferManager(context: Context) {
             runCatching { socket.close() }
             return
         }
+        val bufferedInput = input as? BufferedInputStream ?: BufferedInputStream(input, COMMAND_BUFFER_BYTES)
         val job = scope.launch {
+            var partialFile: File? = null
             try {
                 updateItem(itemId) {
                     it.copy(status = TransferStatus.CONNECTING, errorMessage = null, speedBytesPerSec = 0L)
                 }
                 val targetSpec = buildNmdcAdcGetTarget(item, peerSupportsAdcGet)
                 writeCmd(output, "\$ADCGET $targetSpec 0 -1|")
-                AppDebugLog.info("Transfer", "Active->Passive NMDC \$ADCGET $targetSpec (${item.peerNick})")
+                AppDebugLog.info(
+                    tag = "Transfer",
+                    message = "Active->Passive NMDC \$ADCGET $targetSpec",
+                    context = baseContext(item, "NMDC", "accepted")
+                )
 
-                val response = readPipeCommand(input)
+                val response = readPipeCommand(bufferedInput)
                     ?: throw IllegalStateException("Пассивный пир закрыл соединение до начала передачи")
                 if (response.startsWith("\$Error ")) {
                     throw IllegalStateException(response.removePrefix("\$Error "))
@@ -194,12 +211,14 @@ class TransferManager(context: Context) {
                     throw IllegalStateException("Неожиданный ответ пира: $response")
                 }
                 val byteCount = response.split(' ').lastOrNull()?.toLongOrNull() ?: item.totalBytes
-                streamToDisk(itemId, item, input, byteCount)
+                partialFile = streamToDisk(itemId, item, bufferedInput, byteCount)
             } catch (ce: CancellationException) {
+                partialFile?.delete()
                 updateItem(itemId) { it.copy(status = TransferStatus.CANCELLED, speedBytesPerSec = 0L) }
                 throw ce
             } catch (e: Exception) {
-                handleTransferError(itemId, item.peerNick, e)
+                partialFile?.delete()
+                handleTransferError(item, e, protocol = "NMDC", endpoint = "accepted")
             } finally {
                 runCatching { socket.close() }
                 activeJobs.remove(itemId)
@@ -225,34 +244,21 @@ class TransferManager(context: Context) {
             runCatching { socket.close() }
             return
         }
+        val bufferedInput = input as? BufferedInputStream ?: BufferedInputStream(input, COMMAND_BUFFER_BYTES)
         val job = scope.launch {
+            var partialFile: File? = null
             try {
                 updateItem(itemId) {
                     it.copy(status = TransferStatus.CONNECTING, errorMessage = null, speedBytesPerSec = 0L)
                 }
-                val target = when {
-                    item.remotePath.equals("files.xml.bz2", ignoreCase = true) -> "files.xml.bz2"
-                    item.tth != null -> "TTH/${item.tth}"
-                    else -> item.remotePath.replace('\\', '/')
-                }
-                writeCmd(output, "CGET file ${AdcProtocol.escapeField(target)} 0 -1\n")
-                AppDebugLog.info("Transfer", "Active->Passive ADC CGET $target (${item.peerNick})")
-
-                val response = readLineCommand(input)
-                    ?: throw IllegalStateException("ADC-пир закрыл соединение")
-                if (response.startsWith("CSTA ")) {
-                    throw IllegalStateException(AdcProtocol.unescapeField(response.substringAfter(' ')))
-                }
-                if (!response.startsWith("CSND ")) {
-                    throw IllegalStateException("Неожиданный ADC-ответ: $response")
-                }
-                val byteCount = response.split(' ').lastOrNull()?.toLongOrNull() ?: item.totalBytes
-                streamToDisk(itemId, item, input, byteCount)
+                partialFile = performAdcGetExchange(item, bufferedInput, output, endpoint = "accepted")
             } catch (ce: CancellationException) {
+                partialFile?.delete()
                 updateItem(itemId) { it.copy(status = TransferStatus.CANCELLED, speedBytesPerSec = 0L) }
                 throw ce
             } catch (e: Exception) {
-                handleTransferError(itemId, item.peerNick, e)
+                partialFile?.delete()
+                handleTransferError(item, e, protocol = "ADC", endpoint = "accepted")
             } finally {
                 runCatching { socket.close() }
                 activeJobs.remove(itemId)
@@ -265,50 +271,40 @@ class TransferManager(context: Context) {
         val item = _items.value.find { it.id == itemId } ?: return
         if (activeJobs.containsKey(itemId)) return
 
+        val endpoint = "$ip:$port"
+        val proto = if (isAdc) "ADC" else "NMDC"
         updateItem(itemId) {
             it.copy(status = TransferStatus.CONNECTING, errorMessage = null, speedBytesPerSec = 0L)
         }
 
         val job = scope.launch {
             var socket: Socket? = null
+            var partialFile: File? = null
             try {
-                socket = Socket()
-                socket.connect(InetSocketAddress(ip, port), CONNECT_TIMEOUT_MS)
-                socket.soTimeout = READ_TIMEOUT_MS
-                val input = socket.getInputStream()
+                socket = Socket().apply {
+                    tcpNoDelay = true
+                    connect(InetSocketAddress(ip, port), CONNECT_TIMEOUT_MS)
+                    soTimeout = READ_TIMEOUT_MS
+                }
+                val input = BufferedInputStream(socket.getInputStream(), COMMAND_BUFFER_BYTES)
                 val output = socket.getOutputStream()
-
                 val safeMyNick = NmdcProtocol.sanitizeNick(myNick)
+
                 if (isAdc) {
                     val (_, cid) = AdcProtocol.generatePidAndCid("client:$safeMyNick")
                     writeCmd(output, "CSUP ADBASE ADTIGR ADBZIP\n")
                     writeCmd(output, "CINF ID$cid\n")
                     var adcReady = false
                     val startWait = System.currentTimeMillis()
-                    while (!adcReady && System.currentTimeMillis() - startWait < 10_000L) {
+                    while (!adcReady && System.currentTimeMillis() - startWait < HANDSHAKE_TIMEOUT_MS) {
                         val line = readLineCommand(input) ?: break
                         if (line.startsWith("CINF ")) adcReady = true
                         else if (line.startsWith("CSTA ") && !line.startsWith("CSTA 0")) {
                             throw IllegalStateException(AdcProtocol.unescapeField(line.substringAfter(' ')))
                         }
                     }
-                    if (!adcReady) throw IllegalStateException("Тайм-аут ADC C2C рукопожатия")
-                    val target = when {
-                        item.remotePath.equals("files.xml.bz2", ignoreCase = true) -> "files.xml.bz2"
-                        item.tth != null -> "TTH/${item.tth}"
-                        else -> item.remotePath.replace('\\', '/')
-                    }
-                    writeCmd(output, "CGET file ${AdcProtocol.escapeField(target)} 0 -1\n")
-                    val response = readLineCommand(input)
-                        ?: throw IllegalStateException("ADC-пир закрыл соединение до начала передачи")
-                    if (response.startsWith("CSTA ")) {
-                        throw IllegalStateException(AdcProtocol.unescapeField(response.substringAfter(' ')))
-                    }
-                    if (!response.startsWith("CSND ")) {
-                        throw IllegalStateException("Неожиданный ADC-ответ: $response")
-                    }
-                    val byteCount = response.split(' ').lastOrNull()?.toLongOrNull() ?: item.totalBytes
-                    streamToDisk(itemId, item, input, byteCount)
+                    if (!adcReady) throw IllegalStateException("Тайм-аут ADC C2C рукопожатия ($endpoint)")
+                    partialFile = performAdcGetExchange(item, input, output, endpoint = endpoint)
                 } else {
                     writeCmd(output, "\$MyNick $safeMyNick|")
                     writeCmd(output, "\$Lock EXTENDEDPROTOCOLABCABCABCABCABCABC Pk=BeeDC1.0|")
@@ -317,7 +313,7 @@ class TransferManager(context: Context) {
                     var readyForGet = false
                     val startWait = System.currentTimeMillis()
 
-                    while (!readyForGet && System.currentTimeMillis() - startWait < 12_000L) {
+                    while (!readyForGet && System.currentTimeMillis() - startWait < HANDSHAKE_TIMEOUT_MS) {
                         val line = readPipeCommand(input) ?: break
                         when {
                             line.startsWith("\$Supports ") -> {
@@ -332,10 +328,7 @@ class TransferManager(context: Context) {
                                 writeCmd(output, "\$Direction Download $randDir|")
                                 writeCmd(output, "\$Key ${NmdcProtocol.lockToKey(lockPayload)}|")
                             }
-                            line.startsWith("\$Direction ") -> {
-                                readyForGet = true
-                            }
-                            line.startsWith("\$Key ") -> {
+                            line.startsWith("\$Direction ") || line.startsWith("\$Key ") -> {
                                 readyForGet = true
                             }
                             line.startsWith("\$MaxedOut") -> {
@@ -348,7 +341,7 @@ class TransferManager(context: Context) {
                     }
 
                     if (!readyForGet) {
-                        throw IllegalStateException("Тайм-аут рукопожатия с пиром")
+                        throw IllegalStateException("Тайм-аут рукопожатия с пиром ($endpoint)")
                     }
 
                     val targetSpec = buildNmdcAdcGetTarget(item, peerSupportsAdcGet)
@@ -363,15 +356,16 @@ class TransferManager(context: Context) {
                         throw IllegalStateException("Неожиданный ответ пира: $response")
                     }
 
-                    val sndParts = response.split(' ')
-                    val byteCount = sndParts.lastOrNull()?.toLongOrNull() ?: item.totalBytes
-                    streamToDisk(itemId, item, input, byteCount)
+                    val byteCount = response.split(' ').lastOrNull()?.toLongOrNull() ?: item.totalBytes
+                    partialFile = streamToDisk(itemId, item, input, byteCount)
                 }
             } catch (ce: CancellationException) {
+                partialFile?.delete()
                 updateItem(itemId) { it.copy(status = TransferStatus.CANCELLED, speedBytesPerSec = 0L) }
                 throw ce
             } catch (e: Exception) {
-                handleTransferError(itemId, item.peerNick, e)
+                partialFile?.delete()
+                handleTransferError(item, e, protocol = proto, endpoint = endpoint)
             } finally {
                 runCatching { socket?.close() }
                 activeJobs.remove(itemId)
@@ -380,13 +374,49 @@ class TransferManager(context: Context) {
         activeJobs[itemId] = job
     }
 
+    private suspend fun performAdcGetExchange(
+        item: TransferItem,
+        input: BufferedInputStream,
+        output: OutputStream,
+        endpoint: String
+    ): File {
+        val target = buildAdcTarget(item)
+        writeCmd(output, "CGET file ${AdcProtocol.escapeField(target)} 0 -1\n")
+        AppDebugLog.info(
+            tag = "Transfer",
+            message = "ADC CGET $target",
+            context = baseContext(item, "ADC", endpoint)
+        )
+        val response = readLineCommand(input)
+            ?: throw IllegalStateException("ADC-пир закрыл соединение до начала передачи")
+        if (response.startsWith("CSTA ")) {
+            throw IllegalStateException(AdcProtocol.unescapeField(response.substringAfter(' ')))
+        }
+        if (!response.startsWith("CSND ")) {
+            throw IllegalStateException("Неожиданный ADC-ответ: $response")
+        }
+        val byteCount = response.split(' ').lastOrNull()?.toLongOrNull() ?: item.totalBytes
+        return streamToDisk(item.id, item, input, byteCount)
+    }
+
+    private fun buildAdcTarget(item: TransferItem): String = when {
+        item.remotePath.equals("files.xml.bz2", ignoreCase = true) -> "files.xml.bz2"
+        item.tth != null -> "TTH/${item.tth}"
+        else -> item.remotePath.replace('\\', '/')
+    }
+
     private fun buildNmdcAdcGetTarget(item: TransferItem, peerSupportsAdcGet: Boolean): String = when {
         item.remotePath.equals("files.xml.bz2", ignoreCase = true) -> "file files.xml.bz2"
         item.tth != null && peerSupportsAdcGet -> "file TTH/${item.tth}"
         else -> "file ${item.remotePath.replace('\\', '/')}"
     }
 
-    private fun streamToDisk(itemId: Long, item: TransferItem, input: InputStream, byteCount: Long) {
+    private suspend fun streamToDisk(
+        itemId: Long,
+        item: TransferItem,
+        input: InputStream,
+        byteCount: Long
+    ): File {
         val destFile = resolveSafeDestination(item.fileName)
         updateItem(itemId) {
             it.copy(
@@ -395,49 +425,77 @@ class TransferManager(context: Context) {
                 localPath = destFile.absolutePath
             )
         }
-        FileOutputStream(destFile).use { fos ->
-            val buf = ByteArray(16 * 1024)
-            var totalRead = 0L
-            var windowBytes = 0L
-            var lastTick = System.currentTimeMillis()
-            while (byteCount <= 0L || totalRead < byteCount) {
-                val maxRead = if (byteCount > 0L) {
-                    minOf(buf.size.toLong(), byteCount - totalRead).toInt()
-                } else buf.size
-                val read = input.read(buf, 0, maxRead)
-                if (read <= 0) break
-                fos.write(buf, 0, read)
-                totalRead += read
-                windowBytes += read
+        var completed = false
+        try {
+            FileOutputStream(destFile).use { fos ->
+                val buf = ByteArray(STREAM_BUFFER_BYTES)
+                var totalRead = 0L
+                var windowBytes = 0L
+                var lastTick = System.currentTimeMillis()
+                while (byteCount <= 0L || totalRead < byteCount) {
+                    currentCoroutineContext().ensureActive()
+                    val maxRead = if (byteCount > 0L) {
+                        minOf(buf.size.toLong(), byteCount - totalRead).toInt()
+                    } else buf.size
+                    val read = input.read(buf, 0, maxRead)
+                    if (read <= 0) break
+                    fos.write(buf, 0, read)
+                    totalRead += read
+                    windowBytes += read
 
-                val now = System.currentTimeMillis()
-                val dt = now - lastTick
-                if (dt >= 400L) {
-                    val speed = (windowBytes * 1000L) / dt.coerceAtLeast(1L)
-                    updateItem(itemId) {
-                        it.copy(downloadedBytes = totalRead, speedBytesPerSec = speed)
+                    val now = System.currentTimeMillis()
+                    val dt = now - lastTick
+                    if (dt >= PROGRESS_INTERVAL_MS) {
+                        val speed = (windowBytes * 1000L) / dt.coerceAtLeast(1L)
+                        updateItem(itemId) {
+                            it.copy(downloadedBytes = totalRead, speedBytesPerSec = speed)
+                        }
+                        windowBytes = 0L
+                        lastTick = now
                     }
-                    windowBytes = 0L
-                    lastTick = now
                 }
-            }
-            updateItem(itemId) {
-                it.copy(
-                    downloadedBytes = totalRead,
-                    totalBytes = maxOf(it.totalBytes, totalRead),
-                    speedBytesPerSec = 0L,
-                    status = TransferStatus.COMPLETED,
-                    localPath = destFile.absolutePath
+                fos.flush()
+                if (byteCount > 0L && totalRead < byteCount) {
+                    throw IllegalStateException("Передача прервана ($totalRead из $byteCount Б)")
+                }
+                completed = true
+                updateItem(itemId) {
+                    it.copy(
+                        downloadedBytes = totalRead,
+                        totalBytes = maxOf(it.totalBytes, totalRead),
+                        speedBytesPerSec = 0L,
+                        status = TransferStatus.COMPLETED,
+                        localPath = destFile.absolutePath
+                    )
+                }
+                AppDebugLog.info(
+                    tag = "Transfer",
+                    message = "Загрузка завершена: ${item.fileName} ($totalRead Б)",
+                    context = mapOf("peer" to item.peerNick, "bytes" to totalRead.toString())
                 )
             }
-            AppDebugLog.info("Transfer", "Загрузка завершена: ${item.fileName} ($totalRead Б)")
+        } finally {
+            if (!completed) {
+                runCatching { destFile.delete() }
+            }
         }
+        return destFile
     }
 
-    private fun handleTransferError(itemId: Long, peerNick: String, e: Exception) {
+    private fun handleTransferError(
+        item: TransferItem,
+        e: Exception,
+        protocol: String,
+        endpoint: String
+    ) {
         val msg = e.message?.ifBlank { e.javaClass.simpleName } ?: "Ошибка передачи"
-        AppDebugLog.error("Transfer", "Ошибка передачи от $peerNick: $msg", e)
-        updateItem(itemId) {
+        AppDebugLog.error(
+            tag = "Transfer",
+            message = "Ошибка передачи от ${item.peerNick}: $msg",
+            throwable = e,
+            context = baseContext(item, protocol, endpoint)
+        )
+        updateItem(item.id) {
             it.copy(
                 status = TransferStatus.FAILED,
                 speedBytesPerSec = 0L,
@@ -445,6 +503,16 @@ class TransferManager(context: Context) {
             )
         }
     }
+
+    private fun baseContext(item: TransferItem, protocol: String, endpoint: String): Map<String, String> =
+        buildMap {
+            put("protocol", protocol)
+            put("endpoint", endpoint)
+            put("peer", item.peerNick)
+            put("hub", item.hubKey)
+            put("file", item.fileName)
+            if (!item.tth.isNullOrBlank()) put("tth", item.tth)
+        }
 
     fun cancel(itemId: Long) {
         activeJobs.remove(itemId)?.cancel()
@@ -460,6 +528,25 @@ class TransferManager(context: Context) {
                 errorMessage = null
             )
         }
+    }
+
+    fun retryAllFailed(): List<TransferItem> {
+        val failed = _items.value.filter { it.status == TransferStatus.FAILED }
+        if (failed.isEmpty()) return emptyList()
+        val failedIds = failed.map { it.id }.toSet()
+        _items.update { list ->
+            list.map { item ->
+                if (item.id in failedIds) {
+                    item.copy(
+                        status = TransferStatus.QUEUED,
+                        downloadedBytes = 0L,
+                        speedBytesPerSec = 0L,
+                        errorMessage = null
+                    )
+                } else item
+            }
+        }
+        return failed
     }
 
     fun remove(itemId: Long) {
@@ -482,13 +569,13 @@ class TransferManager(context: Context) {
         out.flush()
     }
 
-    private fun readPipeCommand(input: InputStream): String? = readDelimitedCommand(input, '|')
+    private fun readPipeCommand(input: BufferedInputStream): String? = readDelimitedCommand(input, '|')
 
-    private fun readLineCommand(input: InputStream): String? = readDelimitedCommand(input, '\n')
+    private fun readLineCommand(input: BufferedInputStream): String? = readDelimitedCommand(input, '\n')
 
-    private fun readDelimitedCommand(input: InputStream, delimiter: Char): String? {
+    private fun readDelimitedCommand(input: BufferedInputStream, delimiter: Char): String? {
         val baos = ByteArrayOutputStream(256)
-        while (baos.size() < 8192) {
+        while (baos.size() < MAX_COMMAND_BYTES) {
             val b = input.read()
             if (b == -1) return null
             if (b == delimiter.code) {
@@ -526,5 +613,10 @@ class TransferManager(context: Context) {
     companion object {
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val READ_TIMEOUT_MS = 20_000
+        private const val HANDSHAKE_TIMEOUT_MS = 12_000L
+        private const val PROGRESS_INTERVAL_MS = 350L
+        private const val COMMAND_BUFFER_BYTES = 32 * 1024
+        private const val STREAM_BUFFER_BYTES = 64 * 1024
+        private const val MAX_COMMAND_BYTES = 8192
     }
 }

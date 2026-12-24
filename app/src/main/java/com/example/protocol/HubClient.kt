@@ -23,6 +23,7 @@ import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.charset.Charset
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
@@ -47,7 +48,9 @@ class HubClient(
     private val onAlert: (HubAlert) -> Unit = {},
     private val onHubConnected: (hubKey: String, hubName: String) -> Unit = { _, _ -> },
     private val onPassivePeerBlocked: (peerNick: String, reason: String) -> Unit = { _, _ -> },
-    private val onConnectToMe: (hubKey: String, myNick: String, ip: String, port: Int, preferredPeerNick: String?, isAdc: Boolean) -> Unit = { _, _, _, _, _, _ -> }
+    private val onConnectToMe: (hubKey: String, myNick: String, ip: String, port: Int, preferredPeerNick: String?, isAdc: Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    private val getPinnedKeyprint: (hubKey: String) -> String? = { null },
+    private val onKeyprintPinned: (hubKey: String, keyprint: String) -> Unit = { _, _ -> }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val msgIdGen = AtomicLong(1L)
@@ -63,10 +66,12 @@ class HubClient(
     private var activeCharset: Charset = Charset.forName(HubEncoding.CP1251.charsetName)
     private val sendLock = Any()
 
-    // ADC session state
+    // ADC & TLS session state
     private var myAdcSid: String = ""
     private var myHubReportedIp: String = ""
     private var notifiedConnectedForSession: Boolean = false
+    private var lastTlsKeyprint: String = ""
+    private var lastKeyprintChanged: Boolean = false
     private val sidToNick = ConcurrentHashMap<String, String>()
 
     private val usersMap = ConcurrentHashMap<String, HubUser>()
@@ -116,6 +121,8 @@ class HubClient(
         myAdcSid = ""
         myHubReportedIp = ""
         notifiedConnectedForSession = false
+        lastTlsKeyprint = ""
+        lastKeyprintChanged = false
         _users.value = emptyList()
         _unreadPmPeers.value = emptySet()
 
@@ -137,7 +144,7 @@ class HubClient(
                 }
 
                 when (config.address.protocol) {
-                    HubProtocol.NMDC -> readNmdcLoop(sock.getInputStream(), config)
+                    HubProtocol.NMDC, HubProtocol.NMDCS -> readNmdcLoop(sock.getInputStream(), config)
                     HubProtocol.ADC, HubProtocol.ADCS -> {
                         sendRaw(AdcProtocol.buildSupports())
                         readAdcLoop(sock.getInputStream(), config)
@@ -147,7 +154,17 @@ class HubClient(
                 throw ce
             } catch (e: Exception) {
                 val reason = e.message?.ifBlank { e.javaClass.simpleName } ?: "Ошибка сети"
-                AppDebugLog.error("Hub/$sessionKey", "Ошибка подключения: $reason", e)
+                AppDebugLog.error(
+                    tag = "Hub",
+                    message = "Ошибка подключения: $reason",
+                    throwable = e,
+                    context = mapOf(
+                        "hub" to sessionKey,
+                        "protocol" to config.address.protocol.label,
+                        "endpoint" to config.address.display,
+                        "attempt" to (attemptNumber + 1).toString()
+                    )
+                )
                 appendLog(LogDirection.INFO, "Connection error: $reason")
                 appendSystemMessage("Ошибка подключения: $reason")
                 _connectionState.value = HubConnectionState.Error(reason, config.address)
@@ -162,7 +179,9 @@ class HubClient(
         rawSocket.connect(InetSocketAddress(config.address.host, config.address.port), CONNECT_TIMEOUT_MS)
         rawSocket.soTimeout = 0
         rawSocket.tcpNoDelay = true
-        if (config.address.protocol != HubProtocol.ADCS) return rawSocket
+        if (config.address.protocol != HubProtocol.ADCS && config.address.protocol != HubProtocol.NMDCS) {
+            return rawSocket
+        }
 
         val sslFactory = if (config.allowSelfSignedTls) {
             createLenientTlsFactory()
@@ -171,7 +190,32 @@ class HubClient(
         }
         val tlsSocket = sslFactory.createSocket(rawSocket, config.address.host, config.address.port, true) as SSLSocket
         tlsSocket.startHandshake()
+        verifyAndPinTlsKeyprint(tlsSocket)
         return tlsSocket
+    }
+
+    private fun verifyAndPinTlsKeyprint(tlsSocket: SSLSocket) {
+        val cert = runCatching { tlsSocket.session?.peerCertificates?.firstOrNull() }.getOrNull() ?: return
+        val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+        val keyprint = "SHA256/${AdcProtocol.toBase32(digest)}"
+        lastTlsKeyprint = keyprint
+        val previous = getPinnedKeyprint(sessionKey)
+        if (previous.isNullOrBlank()) {
+            onKeyprintPinned(sessionKey, keyprint)
+            appendSystemMessage("TLS Keyprint сохранён: ${keyprint.take(26)}…")
+            AppDebugLog.info("TLS", "Keyprint сохранён для $sessionKey", context = mapOf("keyprint" to keyprint))
+        } else if (previous != keyprint) {
+            lastKeyprintChanged = true
+            appendSystemMessage("ВНИМАНИЕ: TLS Keyprint хаба изменился! Проверьте подлинность сервера.")
+            AppDebugLog.warn(
+                tag = "TLS",
+                message = "TLS Keyprint изменился для $sessionKey",
+                context = mapOf("old" to previous.take(26), "new" to keyprint.take(26))
+            )
+            onKeyprintPinned(sessionKey, keyprint)
+        } else {
+            appendLog(LogDirection.INFO, "TLS Keyprint verified: $keyprint")
+        }
     }
 
     /**
@@ -239,7 +283,7 @@ class HubClient(
             trimmed.startsWith("/raw ") -> {
                 val raw = trimmed.removePrefix("/raw ").trim()
                 if (raw.isNotEmpty()) {
-                    val framed = if (cfg.address.protocol == HubProtocol.NMDC) {
+                    val framed = if (cfg.address.protocol.isNmdcFamily()) {
                         if (raw.endsWith("|")) raw else "$raw|"
                     } else {
                         if (raw.endsWith("\n")) raw else "$raw\n"
@@ -247,7 +291,7 @@ class HubClient(
                     sendRawAsync(framed)
                 }
             }
-            cfg.address.protocol == HubProtocol.NMDC -> {
+            cfg.address.protocol.isNmdcFamily() -> {
                 if (trimmed.startsWith("/me ")) {
                     val action = trimmed.removePrefix("/me ").trim()
                     if (action.isNotEmpty()) sendRawAsync(NmdcProtocol.buildActionChat(cfg.nick, action))
@@ -273,7 +317,7 @@ class HubClient(
         val trimmed = text.trim()
         if (trimmed.isEmpty() || peerNick.isBlank()) return
 
-        if (cfg.address.protocol == HubProtocol.NMDC) {
+        if (cfg.address.protocol.isNmdcFamily()) {
             sendRawAsync(NmdcProtocol.buildPrivateMessage(peerNick, cfg.nick, trimmed))
         } else {
             val targetSid = sidToNick.entries.firstOrNull { it.value.equals(peerNick, ignoreCase = true) }?.key
@@ -307,7 +351,7 @@ class HubClient(
         _lastSearchQuery.value = trimmed
         val minBytes = minSizeMb.coerceAtLeast(0L) * 1024L * 1024L
 
-        val cmd = if (cfg.address.protocol == HubProtocol.NMDC) {
+        val cmd = if (cfg.address.protocol.isNmdcFamily()) {
             NmdcProtocol.buildSearch(
                 query = trimmed,
                 fileType = fileType,
@@ -333,12 +377,16 @@ class HubClient(
         if (cfg.connectionMode == ConnectionMode.PASSIVE && remotePeer?.isPassive == true) {
             val reason = "Пир $remoteNick в пассивном режиме. Чтобы качать у пассивных пользователей, включите «Активный режим» в настройках BeeDC."
             appendSystemMessage(reason)
-            AppDebugLog.warn("C2C", "Passive->Passive блокировка: $remoteNick ($sessionKey)")
+            AppDebugLog.warn(
+                tag = "C2C",
+                message = "Passive->Passive блокировка: $remoteNick",
+                context = mapOf("hub" to sessionKey, "peer" to remoteNick)
+            )
             onPassivePeerBlocked(remoteNick, reason)
             return
         }
 
-        if (cfg.address.protocol == HubProtocol.NMDC) {
+        if (cfg.address.protocol.isNmdcFamily()) {
             if (cfg.connectionMode == ConnectionMode.ACTIVE && resolvedActiveIp.isNotBlank() && cfg.activePort in 1..65535) {
                 sendRawAsync(NmdcProtocol.buildConnectToMe(remoteNick, resolvedActiveIp, cfg.activePort))
                 appendSystemMessage("Отправлен \$ConnectToMe к $remoteNick ($resolvedActiveIp:${cfg.activePort}).")
@@ -409,7 +457,7 @@ class HubClient(
         keepAliveJob = scope.launch {
             while (isActive) {
                 delay(KEEP_ALIVE_MS)
-                sendRaw(if (protocol == HubProtocol.NMDC) "|" else "\n")
+                sendRaw(if (protocol.isNmdcFamily()) "|" else "\n")
             }
         }
     }
@@ -511,7 +559,9 @@ class HubClient(
                     address = config.address,
                     hubName = config.hubDisplayName.ifBlank { config.address.display },
                     nick = config.nick,
-                    encoding = HubEncoding.UTF8
+                    encoding = HubEncoding.UTF8,
+                    tlsKeyprint = lastTlsKeyprint,
+                    keyprintChanged = lastKeyprintChanged
                 )
                 appendSystemMessage("Вход в ADC выполнен как ${config.nick} (SID: $myAdcSid).")
                 if (!notifiedConnectedForSession) {
@@ -631,7 +681,11 @@ class HubClient(
                 if (peerIp.isNotBlank() && event.port in 1..65535) {
                     onConnectToMe(sessionKey, config.nick, peerIp, event.port, senderNick, true)
                 } else {
-                    AppDebugLog.warn("C2C", "ADC DCTM от $senderNick без IPv4 адреса (поле I4 отсутствует)")
+                    AppDebugLog.warn(
+                        tag = "C2C",
+                        message = "ADC DCTM от $senderNick без IPv4 адреса (поле I4 отсутствует)",
+                        context = mapOf("hub" to sessionKey, "peer" to senderNick, "port" to event.port.toString())
+                    )
                 }
             }
             is AdcProtocol.AdcEvent.RevConnectToMe -> {
@@ -677,7 +731,9 @@ class HubClient(
                             address = config.address,
                             hubName = event.name,
                             nick = config.nick,
-                            encoding = config.encoding
+                            encoding = config.encoding,
+                            tlsKeyprint = lastTlsKeyprint,
+                            keyprintChanged = lastKeyprintChanged
                         )
                     }
                 }
@@ -696,10 +752,20 @@ class HubClient(
                 }
             }
             is NmdcEvent.BadPass -> {
+                AppDebugLog.warn(
+                    tag = "Hub",
+                    message = "Неверный пароль для ника ${config.nick}",
+                    context = mapOf("hub" to sessionKey, "nick" to config.nick)
+                )
                 appendSystemMessage("Неверный пароль для ника ${config.nick}.")
                 _connectionState.value = HubConnectionState.Error("Неверный пароль", config.address)
             }
             is NmdcEvent.ValidateDenied -> {
+                AppDebugLog.warn(
+                    tag = "Hub",
+                    message = "Ник ${config.nick} занят или отклонён хабом",
+                    context = mapOf("hub" to sessionKey, "nick" to config.nick)
+                )
                 appendSystemMessage("Ник ${config.nick} занят или отклонён хабом.")
                 _connectionState.value = HubConnectionState.Error("Ник занят или отклонён", config.address)
             }
@@ -726,7 +792,9 @@ class HubClient(
                             address = config.address,
                             hubName = config.hubDisplayName.ifBlank { config.address.display },
                             nick = config.nick,
-                            encoding = config.encoding
+                            encoding = config.encoding,
+                            tlsKeyprint = lastTlsKeyprint,
+                            keyprintChanged = lastKeyprintChanged
                         )
                     }
                     appendSystemMessage("Вход выполнен как ${config.nick}.")
@@ -924,7 +992,11 @@ class HubClient(
             }
         } catch (e: Exception) {
             appendLog(LogDirection.INFO, "Write failed: ${e.message}")
-            AppDebugLog.warn("Hub/$sessionKey", "Ошибка отправки пакета: ${e.message}")
+            AppDebugLog.warn(
+                tag = "Hub",
+                message = "Ошибка отправки пакета: ${e.message}",
+                context = mapOf("hub" to sessionKey, "exception" to e.javaClass.simpleName)
+            )
         }
     }
 

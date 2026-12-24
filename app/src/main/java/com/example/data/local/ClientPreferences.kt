@@ -12,6 +12,7 @@ import com.example.protocol.HubEncoding
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 
 private val Context.clientDataStore by preferencesDataStore(name = "beedc_settings")
 
@@ -41,8 +42,14 @@ data class ClientSettings(
     val fakeShareFolderName: String = "KZ_Archive",
     val soundEffectsEnabled: Boolean = true,
     val debugModeEnabled: Boolean = false,
-    val updateRepo: String = ""
-)
+    val updateRepo: String = "",
+    val publicHubListUrl: String = DEFAULT_PUBLIC_HUBLIST_URL,
+    val pinnedKeyprints: Map<String, String> = emptyMap()
+) {
+    companion object {
+        const val DEFAULT_PUBLIC_HUBLIST_URL = "https://dcnf.github.io/Hublist/hublist.xml.bz2"
+    }
+}
 
 class ClientPreferences(private val context: Context) {
     private object Keys {
@@ -72,6 +79,8 @@ class ClientPreferences(private val context: Context) {
         val SOUND_EFFECTS = booleanPreferencesKey("sound_effects_enabled")
         val DEBUG_MODE = booleanPreferencesKey("debug_mode_enabled")
         val UPDATE_REPO = stringPreferencesKey("update_repo")
+        val PUBLIC_HUBLIST_URL = stringPreferencesKey("public_hublist_url")
+        val PINNED_KEYPRINTS = stringPreferencesKey("pinned_keyprints")
     }
 
     private fun decode(prefs: androidx.datastore.preferences.core.Preferences): ClientSettings {
@@ -109,8 +118,30 @@ class ClientPreferences(private val context: Context) {
             fakeShareFolderName = prefs[Keys.FAKE_SHARE_FOLDER]?.ifBlank { "KZ_Archive" } ?: "KZ_Archive",
             soundEffectsEnabled = prefs[Keys.SOUND_EFFECTS] ?: true,
             debugModeEnabled = prefs[Keys.DEBUG_MODE] ?: false,
-            updateRepo = prefs[Keys.UPDATE_REPO].orEmpty()
+            updateRepo = prefs[Keys.UPDATE_REPO].orEmpty(),
+            publicHubListUrl = prefs[Keys.PUBLIC_HUBLIST_URL]?.ifBlank { ClientSettings.DEFAULT_PUBLIC_HUBLIST_URL }
+                ?: ClientSettings.DEFAULT_PUBLIC_HUBLIST_URL,
+            pinnedKeyprints = decodeKeyprints(prefs[Keys.PINNED_KEYPRINTS].orEmpty())
         )
+    }
+
+    private fun decodeKeyprints(raw: String): Map<String, String> {
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val json = JSONObject(raw)
+            buildMap {
+                json.keys().forEach { key ->
+                    val value = json.optString(key)
+                    if (value.isNotBlank()) put(key, value)
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun encodeKeyprints(map: Map<String, String>): String {
+        val json = JSONObject()
+        map.forEach { (k, v) -> json.put(k, v) }
+        return json.toString()
     }
 
     val settingsFlow: Flow<ClientSettings> = context.clientDataStore.data.map(::decode)
@@ -144,6 +175,9 @@ class ClientPreferences(private val context: Context) {
             prefs[Keys.SOUND_EFFECTS] = next.soundEffectsEnabled
             prefs[Keys.DEBUG_MODE] = next.debugModeEnabled
             prefs[Keys.UPDATE_REPO] = next.updateRepo.trim()
+            prefs[Keys.PUBLIC_HUBLIST_URL] = next.publicHubListUrl.trim()
+                .ifBlank { ClientSettings.DEFAULT_PUBLIC_HUBLIST_URL }
+            prefs[Keys.PINNED_KEYPRINTS] = encodeKeyprints(next.pinnedKeyprints)
         }
     }
 }

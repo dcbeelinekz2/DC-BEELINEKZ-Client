@@ -9,8 +9,12 @@ import java.util.concurrent.atomic.AtomicLong
 
 enum class HubProtocol(val label: String, val defaultPort: Int) {
     NMDC("NMDC", 411),
+    NMDCS("NMDCS (TLS)", 411),
     ADC("ADC", 2780),
-    ADCS("ADCS (TLS)", 2781)
+    ADCS("ADCS (TLS)", 2781);
+
+    fun isNmdcFamily(): Boolean = this == NMDC || this == NMDCS
+    fun isTls(): Boolean = this == NMDCS || this == ADCS
 }
 
 object AdcProtocol {

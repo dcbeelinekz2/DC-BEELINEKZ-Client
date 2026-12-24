@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -48,10 +50,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.data.local.ClientSettings
 import com.example.data.local.ShareCatalogSnapshot
@@ -63,6 +69,7 @@ import com.example.BuildConfig
 import com.example.ui.components.BeeStripeRibbon
 import com.example.ui.theme.LocalBeeColors
 import com.example.ui.theme.ThemeMode
+import com.example.util.AppDebugLog
 import com.example.util.UpdateCheckResult
 
 private val FakeSharePresetsGb = listOf(50L to "50 ГБ", 250L to "250 ГБ", 1024L to "1 ТБ", 5120L to "5 ТБ")
@@ -134,6 +141,8 @@ fun SettingsScreen(
     LaunchedEffect(
         settings.nick,
         settings.description,
+        settings.email,
+        settings.connectionSpeed,
         settings.shareGb,
         settings.activeIp,
         settings.activePort,
@@ -529,7 +538,9 @@ fun SettingsScreen(
 
             SettingsCard(title = "Памятка dcbeelinekz") {
                 Text(
-                    text = "• Поддерживаются ссылки dchub:// (411), adc:// (2780) и adcs:// (2781).\n" +
+                    text = "• Поддерживаются ссылки dchub:// (411), nmdcs:// (TLS 411), adc:// (2780) и adcs:// (TLS 2781).\n" +
+                        "• Для TLS-хабов сохраняется и проверяется SHA-256 Keyprint.\n" +
+                        "• Публичные списки хабов (XML / XML.BZ2) доступны на экране «Хабы».\n" +
                         "• Режим «Авто» сам определяет UTF-8 или Windows-1251.\n" +
                         "• Импортируйте готовый Favorites.xml из FlylinkDC++ / ApexDC++.\n" +
                         "• BBCode в чате: [b], [i], [u], [s], [color=#hex], [size], [code], [quote], [url].\n" +
@@ -539,17 +550,12 @@ fun SettingsScreen(
                 )
             }
 
-            SettingsCard(title = "О приложении и обновления") {
-                Text(
-                    text = "BeeDC • v${BuildConfig.VERSION_NAME} (сборка ${BuildConfig.VERSION_CODE})",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "Автор проекта: Rafa Центравой",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
+            AuthorHeroCard(
+                versionName = BuildConfig.VERSION_NAME,
+                versionCode = BuildConfig.VERSION_CODE
+            )
+
+            SettingsCard(title = "Проверка обновлений") {
                 OutlinedTextField(
                     value = updateRepo,
                     onValueChange = { updateRepo = it },
@@ -609,7 +615,14 @@ fun SettingsScreen(
                                 OutlinedButton(
                                     onClick = {
                                         val target = updateCheckResult.apkDownloadUrl ?: updateCheckResult.releaseUrl
-                                        runCatching { uriHandler.openUri(target) }
+                                        runCatching { uriHandler.openUri(target) }.onFailure { err ->
+                                            AppDebugLog.error(
+                                                tag = "Update",
+                                                message = "Не удалось открыть ссылку обновления",
+                                                throwable = err,
+                                                context = mapOf("url" to target)
+                                            )
+                                        }
                                     },
                                     modifier = Modifier.fillMaxWidth().height(48.dp)
                                 ) {
@@ -686,3 +699,110 @@ private fun ToggleRow(
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
+
+@Composable
+private fun AuthorHeroCard(
+    versionName: String,
+    versionCode: Int
+) {
+    val goldBrush = Brush.linearGradient(
+        colors = listOf(
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+            MaterialTheme.colorScheme.surfaceContainerHigh,
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+        )
+    )
+    val badgeBrush = Brush.radialGradient(
+        colors = listOf(
+            MaterialTheme.colorScheme.primary,
+            MaterialTheme.colorScheme.tertiary
+        )
+    )
+
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 4.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = 1.5.dp,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        MaterialTheme.colorScheme.primary,
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                        MaterialTheme.colorScheme.primary
+                    )
+                ),
+                shape = MaterialTheme.shapes.large
+            )
+            .testTag("author_hero_card")
+    ) {
+        Column(modifier = Modifier.background(goldBrush)) {
+            BeeStripeRibbon(height = 4.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(badgeBrush)
+                        .border(1.dp, MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.25f), RoundedCornerShape(16.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "RC",
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 1.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "АВТОР ПРОЕКТА",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.2.sp
+                            ),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Verified,
+                            contentDescription = "Автор BeeDC",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Text(
+                        text = "Rafa Центравой",
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontWeight = FontWeight.ExtraBold
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "BeeDC • v$versionName (сборка $versionCode) • dcbeelinekz edition",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
