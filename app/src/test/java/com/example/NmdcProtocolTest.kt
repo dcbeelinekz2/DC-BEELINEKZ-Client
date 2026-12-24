@@ -251,4 +251,20 @@ class NmdcProtocolTest {
         assertTrue(com.example.util.UpdateChecker.isVersionNewer("1.0", "2.0"))
         assertTrue(!com.example.util.UpdateChecker.isVersionNewer("1.2.0", "v1.2"))
     }
+
+    @Test
+    fun hubClient_detectsPrivateLanHostsAccurately() {
+        assertTrue(com.example.protocol.HubClient.isPrivateLanHost("192.168.1.33"))
+        assertTrue(com.example.protocol.HubClient.isPrivateLanHost("10.0.0.5"))
+        assertTrue(com.example.protocol.HubClient.isPrivateLanHost("172.16.0.1"))
+        assertTrue(com.example.protocol.HubClient.isPrivateLanHost("172.31.255.254"))
+        assertTrue(com.example.protocol.HubClient.isPrivateLanHost("127.0.0.1"))
+        assertTrue(com.example.protocol.HubClient.isPrivateLanHost("localhost"))
+        assertTrue(com.example.protocol.HubClient.isPrivateLanHost("hub.local"))
+        assertTrue(!com.example.protocol.HubClient.isPrivateLanHost("176.251.104.18"))
+        assertTrue(!com.example.protocol.HubClient.isPrivateLanHost("172.15.255.255"))
+        assertTrue(!com.example.protocol.HubClient.isPrivateLanHost("172.32.0.1"))
+        assertTrue(!com.example.protocol.HubClient.isPrivateLanHost("hawaj.ddns.net"))
+        assertTrue(!com.example.protocol.HubClient.isPrivateLanHost("dc.example.com"))
+    }
 }

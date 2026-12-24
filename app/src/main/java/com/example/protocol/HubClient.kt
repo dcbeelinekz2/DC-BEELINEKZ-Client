@@ -23,15 +23,19 @@ import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.charset.Charset
+import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
 data class HubAlert(
@@ -169,7 +173,11 @@ class HubClient(
                 appendSystemMessage("Ошибка подключения: $reason")
                 _connectionState.value = HubConnectionState.Error(reason, config.address)
                 closeSocketQuietly()
-                scheduleAutoReconnectIfNeeded(config, attemptNumber)
+                val isFatalTlsReject = e is SSLHandshakeException &&
+                    (e.cause is CertificateException || e.message?.contains("сертификат", ignoreCase = true) == true)
+                if (!isFatalTlsReject) {
+                    scheduleAutoReconnectIfNeeded(config, attemptNumber)
+                }
             }
         }
     }
@@ -183,11 +191,11 @@ class HubClient(
             return rawSocket
         }
 
-        val sslFactory = if (config.allowSelfSignedTls) {
-            createLenientTlsFactory()
-        } else {
-            SSLSocketFactory.getDefault() as SSLSocketFactory
-        }
+        val allowSelfSigned = config.allowSelfSignedTls || isPrivateLanHost(config.address.host)
+        val sslFactory = createTofuTlsFactory(
+            host = config.address.host,
+            allowSelfSigned = allowSelfSigned
+        )
         val tlsSocket = sslFactory.createSocket(rawSocket, config.address.host, config.address.port, true) as SSLSocket
         tlsSocket.startHandshake()
         verifyAndPinTlsKeyprint(tlsSocket)
@@ -196,8 +204,7 @@ class HubClient(
 
     private fun verifyAndPinTlsKeyprint(tlsSocket: SSLSocket) {
         val cert = runCatching { tlsSocket.session?.peerCertificates?.firstOrNull() }.getOrNull() ?: return
-        val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
-        val keyprint = "SHA256/${AdcProtocol.toBase32(digest)}"
+        val keyprint = computeCertKeyprint(cert.encoded)
         lastTlsKeyprint = keyprint
         val previous = getPinnedKeyprint(sessionKey)
         if (previous.isNullOrBlank()) {
@@ -219,13 +226,68 @@ class HubClient(
     }
 
     /**
-     * Used only when the user explicitly opts in to self-signed certificates for private LAN ADCS hubs.
+     * Verifies server certificates against the Android system CA first.
+     * For private LAN hubs (RFC 1918 / localhost / .local) or when the user explicitly opts in,
+     * self-signed certificates are accepted under SHA-256 Keyprint TOFU verification.
      */
-    private fun createLenientTlsFactory(): SSLSocketFactory {
+    private fun createTofuTlsFactory(
+        host: String,
+        allowSelfSigned: Boolean
+    ): SSLSocketFactory {
+        val defaultTmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+            init(null as KeyStore?)
+        }
+        val systemTrustManager = defaultTmf.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
+
         val trustManager = object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) = Unit
-            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) = Unit
-            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
+                systemTrustManager?.checkClientTrusted(chain, authType)
+            }
+
+            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+                if (chain.isEmpty()) {
+                    throw CertificateException("Сервер не предоставил TLS-сертификат.")
+                }
+                val systemError = try {
+                    if (systemTrustManager != null) {
+                        systemTrustManager.checkServerTrusted(chain, authType)
+                        return
+                    }
+                    null
+                } catch (ce: CertificateException) {
+                    ce
+                }
+
+                if (!allowSelfSigned) {
+                    throw CertificateException(
+                        "Самоподписанный TLS-сертификат хаба $host не доверен системой. " +
+                            "Включите «Самоподписанный TLS» в Настройках для подключения по SHA-256 Keyprint.",
+                        systemError
+                    )
+                }
+
+                val leafKeyprint = computeCertKeyprint(chain[0].encoded)
+                val previous = getPinnedKeyprint(sessionKey)
+                val isLan = isPrivateLanHost(host)
+                if (previous.isNullOrBlank()) {
+                    appendLog(
+                        LogDirection.INFO,
+                        if (isLan) "Self-signed LAN certificate accepted (TOFU): $leafKeyprint"
+                        else "Self-signed certificate accepted by user opt-in (TOFU): $leafKeyprint"
+                    )
+                } else if (previous == leafKeyprint) {
+                    appendLog(LogDirection.INFO, "Self-signed certificate matched pinned keyprint")
+                } else {
+                    AppDebugLog.warn(
+                        tag = "TLS",
+                        message = "Самоподписанный сертификат $host изменился",
+                        context = mapOf("old" to previous.take(26), "new" to leafKeyprint.take(26))
+                    )
+                }
+            }
+
+            override fun getAcceptedIssuers(): Array<X509Certificate> =
+                systemTrustManager?.acceptedIssuers ?: emptyArray()
         }
         val ctx = SSLContext.getInstance("TLS")
         ctx.init(null, arrayOf(trustManager), SecureRandom())
@@ -1054,5 +1116,33 @@ class HubClient(
         private const val MAX_RAW_LOG = 300
         private const val MAX_SEARCH_RESULTS = 250
         private val BACKOFF_SECONDS = longArrayOf(3L, 6L, 12L, 24L, 45L)
+
+        internal fun computeCertKeyprint(encodedCert: ByteArray): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(encodedCert)
+            return "SHA256/${AdcProtocol.toBase32(digest)}"
+        }
+
+        internal fun isPrivateLanHost(rawHost: String): Boolean {
+            val host = rawHost.trim().trimStart('[').trimEnd(']').lowercase()
+            if (host.isEmpty()) return false
+            if (host == "localhost" || host == "::1" ||
+                host.endsWith(".local") || host.endsWith(".lan") || host.endsWith(".home.arpa")
+            ) {
+                return true
+            }
+            if (host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) {
+                return host.contains(':')
+            }
+            val octets = host.split('.')
+            if (octets.size != 4) return false
+            val nums = octets.map { it.toIntOrNull() ?: return false }
+            if (nums.any { it !in 0..255 }) return false
+            val (a, b) = nums[0] to nums[1]
+            return a == 10 ||
+                a == 127 ||
+                (a == 192 && b == 168) ||
+                (a == 172 && b in 16..31) ||
+                (a == 169 && b == 254)
+        }
     }
 }

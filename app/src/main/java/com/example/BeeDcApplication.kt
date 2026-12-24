@@ -118,7 +118,7 @@ class BeeDcApplication : Application() {
             sessionManager.alerts.collect { alert ->
                 BeeSoundEffects.playMessageAlert()
                 val bgEnabled = runCatching { clientPreferences.settingsFlow.first().backgroundService }
-                    .getOrDefault(false)
+                    .getOrDefault(true)
                 if (bgEnabled) {
                     BeeDcService.postAlertNotification(this@BeeDcApplication, alert)
                 }

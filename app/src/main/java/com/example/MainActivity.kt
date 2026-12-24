@@ -1,22 +1,32 @@
 package com.example
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.core.content.ContextCompat
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.rounded.Chat
@@ -45,13 +55,17 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -64,6 +78,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.protocol.SearchFileType
 import com.example.protocol.TransferStatus
+import com.example.service.BeeDcService
 import com.example.ui.BeeDcViewModel
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.DebugLogScreen
@@ -75,6 +90,7 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TransfersScreen
 import com.example.ui.screens.UsersScreen
 import com.example.ui.theme.BeeDcTheme
+import kotlinx.coroutines.flow.first
 
 const val ROUTE_HUBS = "hubs"
 const val ROUTE_CHAT = "chat"
@@ -198,6 +214,38 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
         }
     }
 
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    var askedNotifOnStart by rememberSaveable { mutableStateOf(false) }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        if (settings.backgroundService) {
+            BeeDcService.start(context)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val app = context.applicationContext as? BeeDcApplication ?: return@LaunchedEffect
+        val shouldRun = runCatching {
+            app.clientPreferences.settingsFlow.first().backgroundService
+        }.getOrDefault(true)
+        if (shouldRun) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !askedNotifOnStart) {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                askedNotifOnStart = true
+                if (!granted) {
+                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            BeeDcService.start(context)
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { msg -> snackbarHostState.showSnackbar(msg) }
     }
@@ -219,16 +267,28 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
         )
     )
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(bgBrush)) {
+    val scaffoldInsets = if (isImeVisible) {
+        WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+    } else {
+        WindowInsets.safeDrawing
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgBrush)
+            .imePadding()
+    ) {
         val useRail = maxWidth >= 600.dp
 
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = Color.Transparent,
-            contentWindowInsets = WindowInsets.safeDrawing,
+            contentWindowInsets = scaffoldInsets,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
                 if (!useRail &&
+                    !isImeVisible &&
                     currentRoute != ROUTE_TRANSFERS &&
                     currentRoute != ROUTE_FILE_LIST &&
                     currentRoute != ROUTE_DEBUG_LOG &&

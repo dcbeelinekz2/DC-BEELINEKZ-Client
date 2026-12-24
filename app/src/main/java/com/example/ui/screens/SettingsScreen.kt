@@ -492,8 +492,8 @@ fun SettingsScreen(
                     onCheckedChange = onKeepAliveChange
                 )
                 ToggleRow(
-                    title = "Самоподписанный TLS (только LAN ADCS)",
-                    subtitle = "Для домашних/локальных хабов без публичного сертификата",
+                    title = "Самоподписанный TLS (публичные ADCS/NMDCS)",
+                    subtitle = "Локальные LAN-хабы (192.168.x.x, 10.x.x.x) работают автоматически по SHA-256 Keyprint; включите для публичных хабов без CA-сертификата",
                     checked = settings.allowSelfSignedTls,
                     onCheckedChange = onAllowSelfSignedTlsChange
                 )

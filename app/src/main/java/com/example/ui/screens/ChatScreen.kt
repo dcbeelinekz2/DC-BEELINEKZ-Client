@@ -9,9 +9,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -19,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -169,8 +172,11 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(activeSessionKey, activeTab, publicMessages.size, currentPmMessages.size) {
-        if (!isNearBottom) return@LaunchedEffect
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+
+    LaunchedEffect(activeSessionKey, activeTab, publicMessages.size, currentPmMessages.size, isImeVisible) {
+        if (!isNearBottom && !isImeVisible) return@LaunchedEffect
         when (activeTab) {
             ChatTab.PUBLIC -> if (publicMessages.isNotEmpty()) chatListState.animateScrollToItem(publicMessages.lastIndex)
             ChatTab.PRIVATE -> if (currentPmMessages.isNotEmpty()) chatListState.animateScrollToItem(currentPmMessages.lastIndex)
@@ -183,9 +189,9 @@ fun ChatScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 720.dp)
-                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .padding(horizontal = 14.dp, vertical = if (isImeVisible) 6.dp else 10.dp)
         ) {
-            if (sessions.isNotEmpty()) {
+            if (sessions.isNotEmpty() && !isImeVisible) {
                 MultiHubTabStrip(
                     sessions = sessions,
                     activeSessionKey = activeSessionKey,
@@ -248,9 +254,9 @@ fun ChatScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(if (isImeVisible) 4.dp else 8.dp))
             BeeStripeRibbon(height = 3.dp)
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(if (isImeVisible) 6.dp else 10.dp))
 
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 ChatTab.entries.forEachIndexed { index, tab ->
@@ -462,68 +468,84 @@ fun ChatScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(if (isImeVisible) 6.dp else 10.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = if (isImeVisible) 4.dp else 1.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        width = if (isImeVisible) 1.dp else 0.5.dp,
+                        color = if (isImeVisible) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        else MaterialTheme.colorScheme.outlineVariant,
+                        shape = RoundedCornerShape(16.dp)
+                    )
             ) {
-                val placeholder = when (activeTab) {
-                    ChatTab.PUBLIC -> "Сообщение или / для команд…"
-                    ChatTab.PRIVATE -> if (activePmPeer != null) "ЛС для $activePmPeer…" else "Сначала выберите ник…"
-                    ChatTab.RAW -> "Команда NMDC или ADC…"
-                }
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    placeholder = {
-                        Text(
-                            text = placeholder,
-                            style = if (activeTab == ChatTab.RAW) MaterialTheme.typography.labelMedium
-                            else MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    textStyle = if (activeTab == ChatTab.RAW) {
-                        MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.onSurface)
-                    } else {
-                        MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface)
-                    },
-                    maxLines = 3,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = {
-                        if (input.isNotBlank()) {
-                            onSendMessage(input)
-                            input = ""
-                        }
-                    }),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outline
-                    ),
-                    modifier = Modifier.weight(1f).testTag("chat_input_field")
-                )
-                Surface(
-                    onClick = {
-                        if (input.isNotBlank()) {
-                            onSendMessage(input)
-                            input = ""
-                        }
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(54.dp).testTag("chat_send_button")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = stringResource(R.string.cd_send_message),
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(22.dp)
-                        )
+                    val placeholder = when (activeTab) {
+                        ChatTab.PUBLIC -> "Сообщение или / для команд…"
+                        ChatTab.PRIVATE -> if (activePmPeer != null) "ЛС для $activePmPeer…" else "Сначала выберите ник…"
+                        ChatTab.RAW -> "Команда NMDC или ADC…"
+                    }
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        placeholder = {
+                            Text(
+                                text = placeholder,
+                                style = if (activeTab == ChatTab.RAW) MaterialTheme.typography.labelMedium
+                                else MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        textStyle = if (activeTab == ChatTab.RAW) {
+                            MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.onSurface)
+                        } else {
+                            MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface)
+                        },
+                        maxLines = 3,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = {
+                            if (input.isNotBlank()) {
+                                onSendMessage(input)
+                                input = ""
+                            }
+                        }),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                        ),
+                        modifier = Modifier.weight(1f).testTag("chat_input_field")
+                    )
+                    Surface(
+                        onClick = {
+                            if (input.isNotBlank()) {
+                                onSendMessage(input)
+                                input = ""
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(50.dp).testTag("chat_send_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = stringResource(R.string.cd_send_message),
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                 }
             }

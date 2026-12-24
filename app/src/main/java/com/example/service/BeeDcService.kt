@@ -130,10 +130,17 @@ class BeeDcService : Service() {
         fun start(context: Context) {
             ensureChannels(context)
             val intent = Intent(context, BeeDcService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }.onFailure { err ->
+                com.example.util.AppDebugLog.warn(
+                    "Service",
+                    "Система временно ограничила запуск фоновой службы: ${err.message}"
+                )
             }
         }
 
