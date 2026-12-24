@@ -20,6 +20,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.ServerSocket
 import java.net.Socket
+import java.nio.charset.Charset
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -131,6 +132,8 @@ class PeerServer(
         var sentHandshake = false
         var remoteNick = ""
         var peerSupportsAdcGet = false
+        var gotDirection = false
+        var gotKey = false
         var pendingDownloadId: Long? = null
 
         while (true) {
@@ -147,8 +150,8 @@ class PeerServer(
                         )
                     )
                     if (!sentHandshake) {
-                        writeUtf8(output, "\$MyNick $safeNick|")
-                        writeUtf8(output, "\$Lock EXTENDEDPROTOCOLABCABCABCABCABCABC Pk=BeeDC1.0|")
+                        writeCmd(output, "\$MyNick $safeNick|")
+                        writeCmd(output, "\$Lock EXTENDEDPROTOCOLABCABCABCABCABCABC Pk=BeeDC1.0|")
                         sentHandshake = true
                     }
                 }
@@ -157,25 +160,29 @@ class PeerServer(
                 }
                 line.startsWith("\$Lock ") -> {
                     val lockPayload = line.removePrefix("\$Lock ").substringBefore(" Pk=")
-                    writeUtf8(output, "\$Supports MiniSlots XmlBZList ADCGet TTHL TTHF|")
-                    val direction = if (pendingDownloadId != null) "Download 25000" else "Upload 1000"
-                    writeUtf8(output, "\$Direction $direction|")
-                    writeUtf8(output, "\$Key ${NmdcProtocol.lockToKey(lockPayload)}|")
+                    writeCmd(output, "\$Supports MiniSlots XmlBZList ADCGet TTHL TTHF|")
+                    val direction = if (pendingDownloadId != null) "Download 28000" else "Upload 1000"
+                    writeCmd(output, "\$Direction $direction|")
+                    writeCmd(output, "\$Key ${NmdcProtocol.lockToKey(lockPayload)}|", Charsets.ISO_8859_1)
                 }
-                line.startsWith("\$Key ") && pendingDownloadId != null -> {
-                    transferManager?.downloadFromAcceptedNmdcSocket(
-                        itemId = pendingDownloadId,
-                        socket = socket,
-                        input = input,
-                        output = output,
-                        peerSupportsAdcGet = peerSupportsAdcGet
-                    )
-                    return true
+                line.startsWith("\$Direction ") -> {
+                    gotDirection = true
+                }
+                line.startsWith("\$Key ") -> {
+                    gotKey = true
+                }
+                line.startsWith("\$MaxedOut") -> {
+                    pendingDownloadId?.let { transferManager?.failTransfer(it, "У пользователя нет свободных слотов") }
+                    return false
+                }
+                line.startsWith("\$Error ") -> {
+                    pendingDownloadId?.let { transferManager?.failTransfer(it, line.removePrefix("\$Error ")) }
+                    return false
                 }
                 line.startsWith("\$ADCGET ") -> {
                     val tokens = line.split(' ')
                     if (tokens.size < 5) {
-                        writeUtf8(output, "\$Error Invalid ADCGET|")
+                        writeCmd(output, "\$Error Invalid ADCGET|")
                     } else {
                         val identifier = tokens[2]
                         val start = tokens[3].toLongOrNull()?.coerceAtLeast(0L) ?: 0L
@@ -194,13 +201,23 @@ class PeerServer(
                     val spec = line.removePrefix("\$Get ").substringBefore('$').trim()
                     val bytes = resolveRequestedBytes(spec)
                     if (bytes == null) {
-                        writeUtf8(output, "\$Error File Not Available|")
+                        writeCmd(output, "\$Error File Not Available|")
                     } else {
-                        writeUtf8(output, "\$FileLength ${bytes.size}|")
+                        writeCmd(output, "\$FileLength ${bytes.size}|")
                         output.write(bytes)
                         output.flush()
                     }
                 }
+            }
+            if (gotDirection && gotKey && pendingDownloadId != null) {
+                transferManager?.downloadFromAcceptedNmdcSocket(
+                    itemId = pendingDownloadId,
+                    socket = socket,
+                    input = input,
+                    output = output,
+                    peerSupportsAdcGet = peerSupportsAdcGet
+                )
+                return true
             }
             line = readUntil(null, input, '|') ?: break
         }
@@ -221,8 +238,8 @@ class PeerServer(
         while (true) {
             when {
                 line.startsWith("CSUP ") -> {
-                    writeUtf8(output, "CSUP ADBASE ADTIGR ADBZIP\n")
-                    writeUtf8(output, "CINF ID$cid TO1\n")
+                    writeCmd(output, "CSUP ADBASE ADTIGR ADBZIP\n")
+                    writeCmd(output, "CINF ID$cid TO1\n")
                 }
                 line.startsWith("CINF ") -> {
                     val niToken = line.split(' ').firstOrNull { it.startsWith("NI") }?.drop(2)
@@ -257,7 +274,7 @@ class PeerServer(
                             output = output
                         )
                     } else {
-                        writeUtf8(output, "CSTA 110 Invalid\\sCGET\n")
+                        writeCmd(output, "CSTA 110 Invalid\\sCGET\n")
                     }
                 }
             }
@@ -282,7 +299,7 @@ class PeerServer(
             val sendLen = if (requestedLen > 0L) minOf(requestedLen, avail) else avail
             val header = if (isAdc) "CSND file $rawToken $actualStart $sendLen\n"
             else "\$ADCSND file $rawToken $actualStart $sendLen|"
-            writeUtf8(output, header)
+            writeCmd(output, header)
             if (sendLen > 0L) {
                 output.write(dataBytes, actualStart.toInt(), sendLen.toInt())
                 output.flush()
@@ -299,7 +316,7 @@ class PeerServer(
             val sendLen = if (requestedLen > 0L) minOf(requestedLen, avail) else avail
             val header = if (isAdc) "CSND file $rawToken $actualStart $sendLen\n"
             else "\$ADCSND file $rawToken $actualStart $sendLen|"
-            writeUtf8(output, header)
+            writeCmd(output, header)
             if (sendLen > 0L) {
                 streamUriBytes(Uri.parse(realEntry.contentUri), actualStart, sendLen, output)
             }
@@ -307,7 +324,7 @@ class PeerServer(
             return
         }
 
-        writeUtf8(
+        writeCmd(
             output,
             if (isAdc) "CSTA 151 File\\sNot\\sAvailable\n" else "\$Error File Not Available|"
         )
@@ -371,8 +388,8 @@ class PeerServer(
         return baos.toString("UTF-8")
     }
 
-    private fun writeUtf8(out: OutputStream, text: String) {
-        out.write(text.toByteArray(Charsets.UTF_8))
+    private fun writeCmd(out: OutputStream, text: String, charset: Charset = Charsets.UTF_8) {
+        out.write(text.toByteArray(charset))
         out.flush()
     }
 

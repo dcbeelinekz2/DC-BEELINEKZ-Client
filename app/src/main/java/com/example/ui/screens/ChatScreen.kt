@@ -73,6 +73,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.protocol.ChatKind
 import com.example.protocol.ChatMessage
@@ -125,6 +126,9 @@ fun ChatScreen(
     onMagnetLinkClick: (String) -> Unit,
     onCopyFeedback: (String) -> Unit,
     onGoToHubs: () -> Unit,
+    chatFontSizeSp: Int = 14,
+    showTimestamps: Boolean = true,
+    showSystemMessages: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val clipboard = LocalClipboardManager.current
@@ -133,7 +137,12 @@ fun ChatScreen(
     val chatListState = rememberLazyListState()
     val rawListState = rememberLazyListState()
 
-    val publicMessages = remember(messages) { messages.filter { it.kind != ChatKind.PRIVATE } }
+    val publicMessages = remember(messages, showSystemMessages) {
+        messages.filter { msg ->
+            msg.kind != ChatKind.PRIVATE &&
+                (showSystemMessages || (msg.kind != ChatKind.SYSTEM && msg.kind != ChatKind.MOTD))
+        }
+    }
     val pmPeers = remember(messages, activePmPeer) {
         val peers = messages.filter { it.kind == ChatKind.PRIVATE }.mapNotNull { it.peerNick }.distinct()
         if (activePmPeer != null && activePmPeer !in peers) listOf(activePmPeer) + peers else peers
@@ -320,6 +329,8 @@ fun ChatScreen(
                                     items(publicMessages, key = { it.id }) { msg ->
                                         ChatMessageRow(
                                             msg = msg,
+                                            fontSizeSp = chatFontSizeSp,
+                                            showTimestamps = showTimestamps,
                                             onNickClick = onSelectPmPeer,
                                             onHubLinkClick = onHubLinkClick,
                                             onMagnetLinkClick = onMagnetLinkClick,
@@ -351,6 +362,8 @@ fun ChatScreen(
                                     items(currentPmMessages, key = { it.id }) { msg ->
                                         ChatMessageRow(
                                             msg = msg,
+                                            fontSizeSp = chatFontSizeSp,
+                                            showTimestamps = showTimestamps,
                                             onNickClick = {},
                                             onHubLinkClick = onHubLinkClick,
                                             onMagnetLinkClick = onMagnetLinkClick,
@@ -521,6 +534,7 @@ fun ChatScreen(
 @Composable
 private fun LinkifiedMessageText(
     text: String,
+    fontSizeSp: Int,
     onHubLinkClick: (String) -> Unit,
     onMagnetLinkClick: (String) -> Unit
 ) {
@@ -549,7 +563,10 @@ private fun LinkifiedMessageText(
     }
     Text(
         text = annotated,
-        style = MaterialTheme.typography.bodyMedium,
+        style = MaterialTheme.typography.bodyMedium.copy(
+            fontSize = fontSizeSp.sp,
+            lineHeight = (fontSizeSp + 6).sp
+        ),
         color = MaterialTheme.colorScheme.onSurface
     )
 }
@@ -558,6 +575,8 @@ private fun LinkifiedMessageText(
 @Composable
 private fun ChatMessageRow(
     msg: ChatMessage,
+    fontSizeSp: Int,
+    showTimestamps: Boolean,
     onNickClick: (String) -> Unit,
     onHubLinkClick: (String) -> Unit,
     onMagnetLinkClick: (String) -> Unit,
@@ -577,8 +596,14 @@ private fun ChatMessageRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(timeText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                Text(msg.text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (showTimestamps) {
+                    Text(timeText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                }
+                Text(
+                    msg.text,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = (fontSizeSp - 1).coerceAtLeast(11).sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
         ChatKind.MOTD -> {
@@ -590,8 +615,10 @@ private fun ChatMessageRow(
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(timeText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                LinkifiedMessageText(msg.text, onHubLinkClick, onMagnetLinkClick)
+                if (showTimestamps) {
+                    Text(timeText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                LinkifiedMessageText(msg.text, fontSizeSp, onHubLinkClick, onMagnetLinkClick)
             }
         }
         ChatKind.ACTION -> {
@@ -599,10 +626,16 @@ private fun ChatMessageRow(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(timeText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (showTimestamps) {
+                    Text(timeText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Text(
                     text = "* ${msg.sender} ${msg.text}",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontStyle = FontStyle.Italic,
+                        fontSize = fontSizeSp.sp,
+                        lineHeight = (fontSizeSp + 6).sp
+                    ),
                     color = MaterialTheme.colorScheme.primary
                 )
             }
@@ -661,10 +694,12 @@ private fun ChatMessageRow(
                             }
                         )
                     }
-                    Text(timeText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (showTimestamps) {
+                        Text(timeText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 Spacer(modifier = Modifier.height(3.dp))
-                LinkifiedMessageText(msg.text, onHubLinkClick, onMagnetLinkClick)
+                LinkifiedMessageText(msg.text, fontSizeSp, onHubLinkClick, onMagnetLinkClick)
             }
         }
     }

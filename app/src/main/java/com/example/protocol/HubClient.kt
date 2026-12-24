@@ -716,7 +716,7 @@ class HubClient(
                 if (event.lock.startsWith("EXTENDEDPROTOCOL")) {
                     sendRaw(NmdcProtocol.buildSupports())
                 }
-                sendRaw(NmdcProtocol.buildKey(event.lock))
+                sendRaw(NmdcProtocol.buildKey(event.lock), Charsets.ISO_8859_1)
                 sendRaw(NmdcProtocol.buildValidateNick(config.nick))
                 _connectionState.value = HubConnectionState.Connecting(config.address, "Авторизация")
             }
@@ -975,10 +975,10 @@ class HubClient(
         scope.launch { sendRaw(command) }
     }
 
-    private fun sendRaw(command: String) {
+    private fun sendRaw(command: String, charset: Charset = activeCharset) {
         val out = outputStream ?: return
         try {
-            val bytes = command.toByteArray(activeCharset)
+            val bytes = command.toByteArray(charset)
             synchronized(sendLock) {
                 out.write(bytes)
                 out.flush()

@@ -63,4 +63,80 @@ class ExampleRobolectricTest {
     org.junit.Assert.assertEquals("KZ", hubs[0].country)
     org.junit.Assert.assertEquals(com.example.protocol.HubProtocol.ADCS, hubs[1].protocol)
   }
+
+  @Test
+  fun `transferManager completes NMDC C2C download when peer sends Direction before Key`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val payload = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)
+    val server = java.net.ServerSocket(0)
+    val port = server.localPort
+    val receivedCommands = mutableListOf<String>()
+
+    val peerThread = Thread {
+      server.accept().use { sock ->
+        val input = sock.getInputStream()
+        val output = sock.getOutputStream()
+        fun readPipe(): String? {
+          val baos = java.io.ByteArrayOutputStream()
+          while (true) {
+            val b = input.read()
+            if (b == -1) return null
+            if (b == '|'.code) return baos.toString("ISO-8859-1")
+            baos.write(b)
+          }
+        }
+        val myNick = readPipe()
+        val lock = readPipe()
+        if (myNick != null && lock != null) {
+          receivedCommands.add(myNick)
+          receivedCommands.add(lock)
+          output.write("\$MyNick dell|".toByteArray(Charsets.UTF_8))
+          output.write("\$Lock EXTENDEDPROTOCOLABCABCABCABCABCABC Pk=FlylinkDC++|".toByteArray(Charsets.UTF_8))
+          output.write("\$Supports MiniSlots XmlBZList ADCGet TTHL TTHF|".toByteArray(Charsets.UTF_8))
+          output.write("\$Direction Upload 12345|".toByteArray(Charsets.UTF_8))
+          val keyBytes = byteArrayOf(0xF1.toByte(), 0x41, 0x30, 0x30)
+          output.write("\$Key ".toByteArray(Charsets.ISO_8859_1))
+          output.write(keyBytes)
+          output.write("|".toByteArray(Charsets.ISO_8859_1))
+          output.flush()
+
+          // Client should now reply with $Supports/$Direction/$Key and then $ADCGET
+          while (true) {
+            val cmd = readPipe() ?: break
+            receivedCommands.add(cmd)
+            if (cmd.startsWith("\$ADCGET ")) {
+              output.write("\$ADCSND file files.xml.bz2 0 ${payload.size}|".toByteArray(Charsets.UTF_8))
+              output.write(payload)
+              output.flush()
+              break
+            }
+          }
+        }
+      }
+      server.close()
+    }
+    peerThread.start()
+
+    val manager = com.example.protocol.TransferManager(context)
+    val item = manager.enqueueFileList("NMDC://127.0.0.1:$port", "dell")
+    manager.startC2cDownload(item.id, "BeeKZ_User", "127.0.0.1", port, isAdc = false)
+
+    val deadline = System.currentTimeMillis() + 5_000L
+    while (System.currentTimeMillis() < deadline) {
+      val current = manager.items.value.firstOrNull { it.id == item.id }
+      if (current?.status == com.example.protocol.TransferStatus.COMPLETED ||
+        current?.status == com.example.protocol.TransferStatus.FAILED
+      ) {
+        break
+      }
+      Thread.sleep(40)
+    }
+
+    peerThread.join(3000)
+    val finalItem = manager.items.value.first { it.id == item.id }
+    org.junit.Assert.assertNull(finalItem.errorMessage)
+    org.junit.Assert.assertEquals(com.example.protocol.TransferStatus.COMPLETED, finalItem.status)
+    org.junit.Assert.assertEquals(payload.size.toLong(), finalItem.downloadedBytes)
+    assertTrue(receivedCommands.any { it.startsWith("\$ADCGET file files.xml.bz2") })
+  }
 }

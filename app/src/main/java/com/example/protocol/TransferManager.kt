@@ -22,6 +22,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.nio.charset.Charset
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
@@ -133,6 +134,22 @@ class TransferManager(context: Context) {
         }
     }
 
+    fun failTransfer(itemId: Long, reason: String) {
+        val item = _items.value.find { it.id == itemId } ?: return
+        updateItem(itemId) {
+            it.copy(
+                status = TransferStatus.FAILED,
+                speedBytesPerSec = 0L,
+                errorMessage = reason
+            )
+        }
+        AppDebugLog.warn(
+            tag = "Transfer",
+            message = "Ошибка загрузки у ${item.peerNick}: $reason",
+            context = baseContext(item, "NMDC", "accepted")
+        )
+    }
+
     /**
      * Handles an incoming `$ConnectToMe <myNick> <ip>:<port>` or ADC `DCTM` from a hub session.
      * Prefers matching [preferredPeerNick] when known (e.g. ADC DCTM), else oldest queued on that hub.
@@ -204,13 +221,16 @@ class TransferManager(context: Context) {
 
                 val response = readPipeCommand(bufferedInput)
                     ?: throw IllegalStateException("Пассивный пир закрыл соединение до начала передачи")
+                if (response.startsWith("\$MaxedOut")) {
+                    throw IllegalStateException("У пользователя нет свободных слотов")
+                }
                 if (response.startsWith("\$Error ")) {
                     throw IllegalStateException(response.removePrefix("\$Error "))
                 }
                 if (!response.startsWith("\$ADCSND ")) {
                     throw IllegalStateException("Неожиданный ответ пира: $response")
                 }
-                val byteCount = response.split(' ').lastOrNull()?.toLongOrNull() ?: item.totalBytes
+                val byteCount = response.trim().split(' ').lastOrNull()?.toLongOrNull() ?: item.totalBytes
                 partialFile = streamToDisk(itemId, item, bufferedInput, byteCount)
             } catch (ce: CancellationException) {
                 partialFile?.delete()
@@ -310,10 +330,11 @@ class TransferManager(context: Context) {
                     writeCmd(output, "\$Lock EXTENDEDPROTOCOLABCABCABCABCABCABC Pk=BeeDC1.0|")
 
                     var peerSupportsAdcGet = false
-                    var readyForGet = false
+                    var gotDirection = false
+                    var gotKey = false
                     val startWait = System.currentTimeMillis()
 
-                    while (!readyForGet && System.currentTimeMillis() - startWait < HANDSHAKE_TIMEOUT_MS) {
+                    while (!(gotDirection && gotKey) && System.currentTimeMillis() - startWait < HANDSHAKE_TIMEOUT_MS) {
                         val line = readPipeCommand(input) ?: break
                         when {
                             line.startsWith("\$Supports ") -> {
@@ -324,12 +345,15 @@ class TransferManager(context: Context) {
                                 if (lockPayload.startsWith("EXTENDEDPROTOCOL")) {
                                     writeCmd(output, "\$Supports MiniSlots XmlBZList ADCGet TTHL TTHF|")
                                 }
-                                val randDir = Random.nextInt(1000, 32000)
+                                val randDir = Random.nextInt(25_000, 32_700)
                                 writeCmd(output, "\$Direction Download $randDir|")
-                                writeCmd(output, "\$Key ${NmdcProtocol.lockToKey(lockPayload)}|")
+                                writeCmd(output, "\$Key ${NmdcProtocol.lockToKey(lockPayload)}|", Charsets.ISO_8859_1)
                             }
-                            line.startsWith("\$Direction ") || line.startsWith("\$Key ") -> {
-                                readyForGet = true
+                            line.startsWith("\$Direction ") -> {
+                                gotDirection = true
+                            }
+                            line.startsWith("\$Key ") -> {
+                                gotKey = true
                             }
                             line.startsWith("\$MaxedOut") -> {
                                 throw IllegalStateException("У пользователя нет свободных слотов")
@@ -340,7 +364,7 @@ class TransferManager(context: Context) {
                         }
                     }
 
-                    if (!readyForGet) {
+                    if (!(gotDirection && gotKey)) {
                         throw IllegalStateException("Тайм-аут рукопожатия с пиром ($endpoint)")
                     }
 
@@ -349,6 +373,9 @@ class TransferManager(context: Context) {
 
                     val response = readPipeCommand(input)
                         ?: throw IllegalStateException("Пир закрыл соединение до начала передачи")
+                    if (response.startsWith("\$MaxedOut")) {
+                        throw IllegalStateException("У пользователя нет свободных слотов")
+                    }
                     if (response.startsWith("\$Error ")) {
                         throw IllegalStateException(response.removePrefix("\$Error "))
                     }
@@ -356,7 +383,7 @@ class TransferManager(context: Context) {
                         throw IllegalStateException("Неожиданный ответ пира: $response")
                     }
 
-                    val byteCount = response.split(' ').lastOrNull()?.toLongOrNull() ?: item.totalBytes
+                    val byteCount = response.trim().split(' ').lastOrNull()?.toLongOrNull() ?: item.totalBytes
                     partialFile = streamToDisk(itemId, item, input, byteCount)
                 }
             } catch (ce: CancellationException) {
@@ -564,8 +591,8 @@ class TransferManager(context: Context) {
         _items.update { list -> list.map { if (it.id == id) transform(it) else it } }
     }
 
-    private fun writeCmd(out: OutputStream, cmd: String) {
-        out.write(cmd.toByteArray(Charsets.UTF_8))
+    private fun writeCmd(out: OutputStream, cmd: String, charset: Charset = Charsets.UTF_8) {
+        out.write(cmd.toByteArray(charset))
         out.flush()
     }
 

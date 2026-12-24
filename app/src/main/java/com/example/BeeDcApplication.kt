@@ -37,6 +37,10 @@ class BeeDcApplication : Application() {
     lateinit var sessionManager: HubSessionManager
         private set
 
+    fun clearPinnedKeyprintsCache() {
+        pinnedKeyprintsCache.clear()
+    }
+
     override fun onCreate() {
         super.onCreate()
         AppDebugLog.initRuntimeDiagnostics(
@@ -88,6 +92,7 @@ class BeeDcApplication : Application() {
                 pinnedKeyprintsCache.putAll(initial.pinnedKeyprints)
                 AppDebugLog.isDebugEnabled = initial.debugModeEnabled
                 BeeSoundEffects.enabled = initial.soundEffectsEnabled
+                BeeSoundEffects.volumePercent = initial.soundVolumePercent
                 shareCatalog.loadInitial(
                     FakeShareConfig(
                         enabled = initial.fakeShareEnabled,

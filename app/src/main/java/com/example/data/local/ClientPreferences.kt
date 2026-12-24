@@ -41,10 +41,15 @@ data class ClientSettings(
     val fakeShareFileCount: Int = 120,
     val fakeShareFolderName: String = "KZ_Archive",
     val soundEffectsEnabled: Boolean = true,
+    val soundVolumePercent: Int = 65,
     val debugModeEnabled: Boolean = false,
     val updateRepo: String = "",
     val publicHubListUrl: String = DEFAULT_PUBLIC_HUBLIST_URL,
-    val pinnedKeyprints: Map<String, String> = emptyMap()
+    val pinnedKeyprints: Map<String, String> = emptyMap(),
+    val chatFontSizeSp: Int = 14,
+    val showChatTimestamps: Boolean = true,
+    val showSystemMessages: Boolean = true,
+    val autoOpenChatOnConnect: Boolean = true
 ) {
     companion object {
         const val DEFAULT_PUBLIC_HUBLIST_URL = "https://dcnf.github.io/Hublist/hublist.xml.bz2"
@@ -77,10 +82,15 @@ class ClientPreferences(private val context: Context) {
         val FAKE_SHARE_COUNT = intPreferencesKey("fake_share_count")
         val FAKE_SHARE_FOLDER = stringPreferencesKey("fake_share_folder")
         val SOUND_EFFECTS = booleanPreferencesKey("sound_effects_enabled")
+        val SOUND_VOLUME = intPreferencesKey("sound_volume_percent")
         val DEBUG_MODE = booleanPreferencesKey("debug_mode_enabled")
         val UPDATE_REPO = stringPreferencesKey("update_repo")
         val PUBLIC_HUBLIST_URL = stringPreferencesKey("public_hublist_url")
         val PINNED_KEYPRINTS = stringPreferencesKey("pinned_keyprints")
+        val CHAT_FONT_SIZE_SP = intPreferencesKey("chat_font_size_sp")
+        val SHOW_CHAT_TIMESTAMPS = booleanPreferencesKey("show_chat_timestamps")
+        val SHOW_SYSTEM_MESSAGES = booleanPreferencesKey("show_system_messages")
+        val AUTO_OPEN_CHAT = booleanPreferencesKey("auto_open_chat_on_connect")
     }
 
     private fun decode(prefs: androidx.datastore.preferences.core.Preferences): ClientSettings {
@@ -117,11 +127,16 @@ class ClientPreferences(private val context: Context) {
             fakeShareFileCount = prefs[Keys.FAKE_SHARE_COUNT] ?: 120,
             fakeShareFolderName = prefs[Keys.FAKE_SHARE_FOLDER]?.ifBlank { "KZ_Archive" } ?: "KZ_Archive",
             soundEffectsEnabled = prefs[Keys.SOUND_EFFECTS] ?: true,
+            soundVolumePercent = (prefs[Keys.SOUND_VOLUME] ?: 65).coerceIn(15, 100),
             debugModeEnabled = prefs[Keys.DEBUG_MODE] ?: false,
             updateRepo = prefs[Keys.UPDATE_REPO].orEmpty(),
             publicHubListUrl = prefs[Keys.PUBLIC_HUBLIST_URL]?.ifBlank { ClientSettings.DEFAULT_PUBLIC_HUBLIST_URL }
                 ?: ClientSettings.DEFAULT_PUBLIC_HUBLIST_URL,
-            pinnedKeyprints = decodeKeyprints(prefs[Keys.PINNED_KEYPRINTS].orEmpty())
+            pinnedKeyprints = decodeKeyprints(prefs[Keys.PINNED_KEYPRINTS].orEmpty()),
+            chatFontSizeSp = (prefs[Keys.CHAT_FONT_SIZE_SP] ?: 14).coerceIn(12, 18),
+            showChatTimestamps = prefs[Keys.SHOW_CHAT_TIMESTAMPS] ?: true,
+            showSystemMessages = prefs[Keys.SHOW_SYSTEM_MESSAGES] ?: true,
+            autoOpenChatOnConnect = prefs[Keys.AUTO_OPEN_CHAT] ?: true
         )
     }
 
@@ -173,11 +188,16 @@ class ClientPreferences(private val context: Context) {
             prefs[Keys.FAKE_SHARE_COUNT] = next.fakeShareFileCount.coerceIn(0, 5_000)
             prefs[Keys.FAKE_SHARE_FOLDER] = next.fakeShareFolderName.ifBlank { "KZ_Archive" }
             prefs[Keys.SOUND_EFFECTS] = next.soundEffectsEnabled
+            prefs[Keys.SOUND_VOLUME] = next.soundVolumePercent.coerceIn(15, 100)
             prefs[Keys.DEBUG_MODE] = next.debugModeEnabled
             prefs[Keys.UPDATE_REPO] = next.updateRepo.trim()
             prefs[Keys.PUBLIC_HUBLIST_URL] = next.publicHubListUrl.trim()
                 .ifBlank { ClientSettings.DEFAULT_PUBLIC_HUBLIST_URL }
             prefs[Keys.PINNED_KEYPRINTS] = encodeKeyprints(next.pinnedKeyprints)
+            prefs[Keys.CHAT_FONT_SIZE_SP] = next.chatFontSizeSp.coerceIn(12, 18)
+            prefs[Keys.SHOW_CHAT_TIMESTAMPS] = next.showChatTimestamps
+            prefs[Keys.SHOW_SYSTEM_MESSAGES] = next.showSystemMessages
+            prefs[Keys.AUTO_OPEN_CHAT] = next.autoOpenChatOnConnect
         }
     }
 }

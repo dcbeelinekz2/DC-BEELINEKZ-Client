@@ -17,6 +17,9 @@ object BeeSoundEffects {
     @Volatile
     var enabled: Boolean = true
 
+    @Volatile
+    var volumePercent: Int = 65
+
     fun playHubConnected() {
         if (!enabled) return
         playSequence(
@@ -24,7 +27,7 @@ object BeeSoundEffects {
                 ToneGenerator.TONE_PROP_BEEP to 75,
                 ToneGenerator.TONE_PROP_ACK to 90
             ),
-            volume = 62
+            relativeFactor = 0.95f
         )
     }
 
@@ -32,7 +35,7 @@ object BeeSoundEffects {
         if (!enabled) return
         playSequence(
             listOf(ToneGenerator.TONE_PROP_BEEP2 to 65),
-            volume = 55
+            relativeFactor = 0.85f
         )
     }
 
@@ -43,11 +46,12 @@ object BeeSoundEffects {
                 ToneGenerator.TONE_PROP_PROMPT to 80,
                 ToneGenerator.TONE_PROP_BEEP to 65
             ),
-            volume = 72
+            relativeFactor = 1.0f
         )
     }
 
-    private fun playSequence(steps: List<Pair<Int, Int>>, volume: Int) {
+    private fun playSequence(steps: List<Pair<Int, Int>>, relativeFactor: Float) {
+        val volume = (volumePercent.coerceIn(15, 100) * relativeFactor).toInt().coerceIn(10, 100)
         scope.launch {
             var toneGen: ToneGenerator? = null
             try {

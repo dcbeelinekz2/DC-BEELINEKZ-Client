@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +40,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -52,13 +54,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.example.R
 import com.example.data.local.ClientSettings
 import com.example.data.local.ShareCatalogSnapshot
 import com.example.protocol.ConnectionMode
@@ -93,7 +98,14 @@ fun SettingsScreen(
     onBackgroundServiceChange: (Boolean) -> Unit,
     onAllowSelfSignedTlsChange: (Boolean) -> Unit,
     onSoundEffectsChange: (Boolean) -> Unit,
+    onSoundVolumeChange: (Int) -> Unit,
     onTestSound: () -> Unit,
+    onChatFontSizeChange: (Int) -> Unit,
+    onShowChatTimestampsChange: (Boolean) -> Unit,
+    onShowSystemMessagesChange: (Boolean) -> Unit,
+    onAutoOpenChatChange: (Boolean) -> Unit,
+    onClearPinnedKeyprints: () -> Unit,
+    onClearSearchHistory: () -> Unit,
     onDebugModeChange: (Boolean) -> Unit,
     onOpenDebugLog: () -> Unit,
     onCheckUpdates: (repo: String) -> Unit,
@@ -485,6 +497,70 @@ fun SettingsScreen(
                     checked = settings.allowSelfSignedTls,
                     onCheckedChange = onAllowSelfSignedTlsChange
                 )
+                OutlinedButton(
+                    onClick = onClearPinnedKeyprints,
+                    enabled = settings.pinnedKeyprints.isNotEmpty(),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("clear_keyprints_button")
+                ) {
+                    Text(
+                        if (settings.pinnedKeyprints.isNotEmpty())
+                            "Сбросить TLS Keyprint (${settings.pinnedKeyprints.size} шт.)"
+                        else "Сохранённых TLS Keyprint нет"
+                    )
+                }
+            }
+
+            SettingsCard(title = "Чат и отображение") {
+                Text(
+                    text = "Размер шрифта чата: ${settings.chatFontSizeSp} sp",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(12, 14, 16, 18).forEach { sp ->
+                        FilterChip(
+                            selected = settings.chatFontSizeSp == sp,
+                            onClick = { onChatFontSizeChange(sp) },
+                            label = { Text("$sp sp", maxLines = 1) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ),
+                            modifier = Modifier.height(48.dp).testTag("chat_font_chip_$sp")
+                        )
+                    }
+                }
+                ToggleRow(
+                    title = "Показывать время сообщений",
+                    subtitle = "Отключите для более компактного чата на узком экране",
+                    checked = settings.showChatTimestamps,
+                    onCheckedChange = onShowChatTimestampsChange
+                )
+                ToggleRow(
+                    title = "Системные сообщения и MOTD",
+                    subtitle = "Показывать приветствия и служебные уведомления хаба",
+                    checked = settings.showSystemMessages,
+                    onCheckedChange = onShowSystemMessagesChange
+                )
+                ToggleRow(
+                    title = "Открывать чат при подключении",
+                    subtitle = "Автоматически переключаться на вкладку чата после старта подключения",
+                    checked = settings.autoOpenChatOnConnect,
+                    onCheckedChange = onAutoOpenChatChange
+                )
+                OutlinedButton(
+                    onClick = onClearSearchHistory,
+                    enabled = settings.searchHistory.isNotEmpty(),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("clear_search_history_button")
+                ) {
+                    Text(
+                        if (settings.searchHistory.isNotEmpty())
+                            "Очистить историю поиска (${settings.searchHistory.size})"
+                        else "История поиска пуста"
+                    )
+                }
             }
 
             SettingsCard(title = "Звук и режим отладки") {
@@ -494,6 +570,31 @@ fun SettingsScreen(
                     checked = settings.soundEffectsEnabled,
                     onCheckedChange = onSoundEffectsChange
                 )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Громкость сигналов",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "${settings.soundVolumePercent}%",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Slider(
+                        value = settings.soundVolumePercent.toFloat(),
+                        onValueChange = { onSoundVolumeChange(it.toInt()) },
+                        valueRange = 15f..100f,
+                        enabled = settings.soundEffectsEnabled,
+                        modifier = Modifier.fillMaxWidth().testTag("sound_volume_slider")
+                    )
+                }
                 OutlinedButton(
                     onClick = onTestSound,
                     shape = RoundedCornerShape(12.dp),
@@ -712,12 +813,6 @@ private fun AuthorHeroCard(
             MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
         )
     )
-    val badgeBrush = Brush.radialGradient(
-        colors = listOf(
-            MaterialTheme.colorScheme.primary,
-            MaterialTheme.colorScheme.tertiary
-        )
-    )
 
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -749,19 +844,21 @@ private fun AuthorHeroCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(56.dp)
+                        .size(64.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(badgeBrush)
-                        .border(1.dp, MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.25f), RoundedCornerShape(16.dp)),
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                        .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f), RoundedCornerShape(16.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "RC",
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 1.sp
-                        ),
-                        color = MaterialTheme.colorScheme.onPrimary
+                    Image(
+                        painter = painterResource(id = R.drawable.author_rafa_avatar),
+                        contentDescription = "Иконка автора Rafa Центравой",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(3.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .testTag("author_avatar_image")
                     )
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {

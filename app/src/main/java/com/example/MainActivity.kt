@@ -163,7 +163,6 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
     val users by viewModel.users.collectAsStateWithLifecycle()
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
     val rawLog by viewModel.rawLog.collectAsStateWithLifecycle()
-    val selectedCity by viewModel.selectedCity.collectAsStateWithLifecycle()
     val quickAddress by viewModel.quickAddressInput.collectAsStateWithLifecycle()
     val activeChatTab by viewModel.activeChatTab.collectAsStateWithLifecycle()
     val activePmPeer by viewModel.activePmPeer.collectAsStateWithLifecycle()
@@ -316,18 +315,20 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
                                 sessions = sessions,
                                 activeSessionKey = activeSessionKey,
                                 transferBadgeCount = activeTransferCount,
-                                selectedCity = selectedCity,
                                 quickAddress = quickAddress,
                                 connectionState = connectionState,
                                 userCount = users.size,
                                 defaultEncoding = settings.defaultEncoding,
-                                onCitySelected = viewModel::setSelectedCity,
                                 onQuickAddressChange = viewModel::setQuickAddressInput,
                                 onQuickConnect = {
-                                    if (viewModel.connectQuick()) navigateTo(ROUTE_CHAT)
+                                    if (viewModel.connectQuick() && settings.autoOpenChatOnConnect) {
+                                        navigateTo(ROUTE_CHAT)
+                                    }
                                 },
                                 onConnectFavorite = { hub ->
-                                    if (viewModel.connectToFavorite(hub)) navigateTo(ROUTE_CHAT)
+                                    if (viewModel.connectToFavorite(hub) && settings.autoOpenChatOnConnect) {
+                                        navigateTo(ROUTE_CHAT)
+                                    }
                                 },
                                 onSelectSession = viewModel::selectSession,
                                 onCloseSession = viewModel::closeSession,
@@ -385,7 +386,10 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
                                     }
                                 },
                                 onCopyFeedback = viewModel::emitToast,
-                                onGoToHubs = { navigateTo(ROUTE_HUBS) }
+                                onGoToHubs = { navigateTo(ROUTE_HUBS) },
+                                chatFontSizeSp = settings.chatFontSizeSp,
+                                showTimestamps = settings.showChatTimestamps,
+                                showSystemMessages = settings.showSystemMessages
                             )
                         }
 
@@ -467,7 +471,17 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
                                 },
                                 onAllowSelfSignedTlsChange = viewModel::updateAllowSelfSignedTls,
                                 onSoundEffectsChange = viewModel::updateSoundEffects,
+                                onSoundVolumeChange = viewModel::updateSoundVolume,
                                 onTestSound = viewModel::testSoundEffects,
+                                onChatFontSizeChange = viewModel::updateChatFontSize,
+                                onShowChatTimestampsChange = viewModel::updateShowChatTimestamps,
+                                onShowSystemMessagesChange = viewModel::updateShowSystemMessages,
+                                onAutoOpenChatChange = viewModel::updateAutoOpenChat,
+                                onClearPinnedKeyprints = {
+                                    val app = context.applicationContext as? BeeDcApplication
+                                    viewModel.clearPinnedKeyprints { app?.clearPinnedKeyprintsCache() }
+                                },
+                                onClearSearchHistory = viewModel::clearSearchHistory,
                                 onDebugModeChange = viewModel::updateDebugMode,
                                 onOpenDebugLog = { navController.navigate(ROUTE_DEBUG_LOG) },
                                 onCheckUpdates = viewModel::checkForUpdates,

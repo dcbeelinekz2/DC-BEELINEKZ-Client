@@ -37,7 +37,6 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Hub
-import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Terminal
@@ -47,7 +46,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -87,7 +85,6 @@ import com.example.data.local.FavoriteHubEntity
 import com.example.protocol.HubConnectionState
 import com.example.protocol.HubEncoding
 import com.example.protocol.HubSessionSummary
-import com.example.ui.KzCities
 import com.example.ui.components.ActiveHubStrip
 import com.example.ui.components.BeeHexDot
 import com.example.ui.components.BeeStripeRibbon
@@ -105,12 +102,10 @@ fun HubsScreen(
     sessions: List<HubSessionSummary>,
     activeSessionKey: String?,
     transferBadgeCount: Int,
-    selectedCity: String,
     quickAddress: String,
     connectionState: HubConnectionState,
     userCount: Int,
     defaultEncoding: HubEncoding,
-    onCitySelected: (String) -> Unit,
     onQuickAddressChange: (String) -> Unit,
     onQuickConnect: () -> Unit,
     onConnectFavorite: (FavoriteHubEntity) -> Unit,
@@ -177,10 +172,6 @@ fun HubsScreen(
         }
     }
 
-    val filteredHubs = remember(favoriteHubs, selectedCity) {
-        if (selectedCity == "Все") favoriteHubs
-        else favoriteHubs.filter { it.city.equals(selectedCity, ignoreCase = true) }
-    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -298,42 +289,26 @@ fun HubsScreen(
                     }
                 }
 
-                item(key = "cities_header") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Избранные хабы KZ",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "${filteredHubs.size} шт.",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(KzCities, key = { it }) { city ->
-                                FilterChip(
-                                    selected = selectedCity == city,
-                                    onClick = { onCitySelected(city) },
-                                    label = { Text(city, style = MaterialTheme.typography.labelLarge) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                    ),
-                                    modifier = Modifier.height(48.dp)
-                                )
-                            }
-                        }
+                item(key = "favorites_header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Избранные хабы",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "${favoriteHubs.size} шт.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
 
-                if (filteredHubs.isEmpty()) {
+                if (favoriteHubs.isEmpty()) {
                     item(key = "empty_hubs") {
                         Surface(
                             shape = MaterialTheme.shapes.large,
@@ -343,8 +318,8 @@ fun HubsScreen(
                                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
                         ) {
                             NetworkEmptyState(
-                                title = if (favoriteHubs.isEmpty()) "Добавьте локальный хаб" else "В городе «$selectedCity» пока пусто",
-                                subtitle = "Поддерживаются dchub://, adc:// и adcs:// (TLS). Можно также импортировать готовый Favorites.xml из FlylinkDC++/ApexDC++.",
+                                title = "Добавьте избранный хаб",
+                                subtitle = "Поддерживаются dchub://, nmdcs://, adc:// и adcs:// (TLS). Описание каждого хаба можно указать вручную или импортировать Favorites.xml.",
                                 actionLabel = "Добавить хаб",
                                 onAction = {
                                     editingHub = null
@@ -354,7 +329,7 @@ fun HubsScreen(
                         }
                     }
                 } else {
-                    items(filteredHubs, key = { it.id }) { hub ->
+                    items(favoriteHubs, key = { it.id }) { hub ->
                         val isActiveHub = sessions.any {
                             it.state is HubConnectionState.Connected &&
                                 it.state.address.dchubUri.equals(hub.address, ignoreCase = true)
@@ -387,10 +362,9 @@ fun HubsScreen(
             HubEditorSheet(
                 initial = editingHub,
                 defaultEncoding = defaultEncoding,
-                initialCity = if (selectedCity == "Все") "Алматы" else selectedCity,
                 onDismiss = { showEditor = false },
-                onSave = { name, addr, city, desc, enc, nick, pass ->
-                    val ok = onSaveHub(editingHub?.id ?: 0L, name, addr, city, desc, enc, nick, pass)
+                onSave = { name, addr, desc, enc, nick, pass ->
+                    val ok = onSaveHub(editingHub?.id ?: 0L, name, addr, "", desc, enc, nick, pass)
                     if (ok) showEditor = false
                 }
             )
@@ -736,34 +710,15 @@ private fun FavoriteHubCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.LocationOn,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = hub.city,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
                     Text(
                         text = hub.encoding.label,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
                 Text(
@@ -781,19 +736,15 @@ private fun FavoriteHubCard(
 private fun HubEditorSheet(
     initial: FavoriteHubEntity?,
     defaultEncoding: HubEncoding,
-    initialCity: String,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, String, HubEncoding, String, String) -> Unit
+    onSave: (String, String, String, HubEncoding, String, String) -> Unit
 ) {
     var name by rememberSaveable { mutableStateOf(initial?.name.orEmpty()) }
     var address by rememberSaveable { mutableStateOf(initial?.address.orEmpty()) }
-    var city by rememberSaveable { mutableStateOf(initial?.city ?: initialCity) }
     var description by rememberSaveable { mutableStateOf(initial?.description.orEmpty()) }
     var encoding by remember { mutableStateOf(initial?.encoding ?: defaultEncoding) }
     var nickOverride by rememberSaveable { mutableStateOf(initial?.nickOverride.orEmpty()) }
     var password by rememberSaveable { mutableStateOf(initial?.password.orEmpty()) }
-
-    val cityChoices = remember { KzCities.filter { it != "Все" } }
 
     Column(
         modifier = Modifier
@@ -803,7 +754,7 @@ private fun HubEditorSheet(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = if (initial == null) "Новый локальный хаб" else "Редактировать хаб",
+            text = if (initial == null) "Новый избранный хаб" else "Редактировать хаб",
             style = MaterialTheme.typography.headlineSmall,
             color = MaterialTheme.colorScheme.onSurface
         )
@@ -813,7 +764,7 @@ private fun HubEditorSheet(
             value = name,
             onValueChange = { name = it },
             label = { Text("Название хаба") },
-            placeholder = { Text("Например: Almaty Local Hub") },
+            placeholder = { Text("Например: BeeDC Local Hub") },
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
@@ -822,7 +773,7 @@ private fun HubEditorSheet(
         OutlinedTextField(
             value = address,
             onValueChange = { address = it },
-            label = { Text("Адрес (dchub://, adc://, adcs://)") },
+            label = { Text("Адрес (dchub://, nmdcs://, adc://, adcs://)") },
             placeholder = { Text("dchub://host:411") },
             singleLine = true,
             textStyle = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.onSurface),
@@ -830,17 +781,17 @@ private fun HubEditorSheet(
                 .fillMaxWidth()
                 .testTag("hub_editor_address")
         )
-        Text("Город", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(cityChoices, key = { it }) { item ->
-                FilterChip(
-                    selected = city == item,
-                    onClick = { city = item },
-                    label = { Text(item) },
-                    modifier = Modifier.height(48.dp)
-                )
-            }
-        }
+        OutlinedTextField(
+            value = description,
+            onValueChange = { description = it },
+            label = { Text("Описание хаба") },
+            placeholder = { Text("Введите описание вручную…") },
+            minLines = 2,
+            maxLines = 3,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("hub_editor_description")
+        )
         Text("Кодировка", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(HubEncoding.entries, key = { it.name }) { enc ->
@@ -852,13 +803,6 @@ private fun HubEditorSheet(
                 )
             }
         }
-        OutlinedTextField(
-            value = description,
-            onValueChange = { description = it },
-            label = { Text("Описание (необязательно)") },
-            maxLines = 2,
-            modifier = Modifier.fillMaxWidth()
-        )
         OutlinedTextField(
             value = nickOverride,
             onValueChange = { nickOverride = it },
@@ -885,7 +829,7 @@ private fun HubEditorSheet(
             TextButton(onClick = onDismiss, modifier = Modifier.height(48.dp)) { Text("Отмена") }
             Spacer(modifier = Modifier.width(8.dp))
             Button(
-                onClick = { onSave(name, address, city, description, encoding, nickOverride, password) },
+                onClick = { onSave(name, address, description, encoding, nickOverride, password) },
                 modifier = Modifier.height(48.dp).testTag("hub_editor_save_button")
             ) {
                 Text("Сохранить")

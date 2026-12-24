@@ -68,19 +68,6 @@ enum class UserSortMode(val label: String) {
     SHARE("Шара")
 }
 
-val KzCities = listOf(
-    "Все",
-    "Алматы",
-    "Астана",
-    "Караганда",
-    "Павлодар",
-    "Шымкент",
-    "Усть-Каменогорск",
-    "Актобе",
-    "Атырау",
-    "Другой"
-)
-
 class BeeDcViewModel(
     private val hubRepository: HubRepository,
     private val clientPreferences: ClientPreferences,
@@ -111,9 +98,6 @@ class BeeDcViewModel(
     val unreadPmPeers: StateFlow<Set<String>> = sessionManager.unreadPmPeers
     val transfers: StateFlow<List<TransferItem>> = transferManager.items
     val debugLogs: StateFlow<List<DebugLogEntry>> = AppDebugLog.entries
-
-    private val _selectedCity = MutableStateFlow("Все")
-    val selectedCity: StateFlow<String> = _selectedCity.asStateFlow()
 
     private val _quickAddressInput = MutableStateFlow("")
     val quickAddressInput: StateFlow<String> = _quickAddressInput.asStateFlow()
@@ -172,7 +156,6 @@ class BeeDcViewModel(
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 12)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
-    fun setSelectedCity(city: String) { _selectedCity.value = city }
     fun setQuickAddressInput(value: String) { _quickAddressInput.value = value }
     fun setUserFilter(value: String) { _userFilter.value = value }
     fun setUserSort(mode: UserSortMode) { _userSort.value = mode }
@@ -304,7 +287,7 @@ class BeeDcViewModel(
                     id = existingId,
                     name = cleanName,
                     address = parsed.dchubUri,
-                    city = city.ifBlank { "Другой" },
+                    city = city.trim(),
                     description = description.trim(),
                     encodingName = encoding.name,
                     nickOverride = nickOverride.trim(),
@@ -435,6 +418,7 @@ class BeeDcViewModel(
     fun clearSearchHistory() {
         viewModelScope.launch {
             clientPreferences.update { it.copy(searchHistory = emptyList()) }
+            emitToast("История поиска очищена")
         }
     }
 
@@ -719,6 +703,37 @@ class BeeDcViewModel(
         if (enabled) BeeSoundEffects.playShareOpened()
     }
 
+    fun updateSoundVolume(percent: Int) {
+        val clamped = percent.coerceIn(15, 100)
+        BeeSoundEffects.volumePercent = clamped
+        viewModelScope.launch { clientPreferences.update { it.copy(soundVolumePercent = clamped) } }
+    }
+
+    fun updateChatFontSize(sp: Int) {
+        val clamped = sp.coerceIn(12, 18)
+        viewModelScope.launch { clientPreferences.update { it.copy(chatFontSizeSp = clamped) } }
+    }
+
+    fun updateShowChatTimestamps(enabled: Boolean) {
+        viewModelScope.launch { clientPreferences.update { it.copy(showChatTimestamps = enabled) } }
+    }
+
+    fun updateShowSystemMessages(enabled: Boolean) {
+        viewModelScope.launch { clientPreferences.update { it.copy(showSystemMessages = enabled) } }
+    }
+
+    fun updateAutoOpenChat(enabled: Boolean) {
+        viewModelScope.launch { clientPreferences.update { it.copy(autoOpenChatOnConnect = enabled) } }
+    }
+
+    fun clearPinnedKeyprints(onCleared: () -> Unit = {}) {
+        onCleared()
+        viewModelScope.launch {
+            clientPreferences.update { it.copy(pinnedKeyprints = emptyMap()) }
+            emitToast("Сохранённые TLS Keyprint сброшены")
+        }
+    }
+
     fun testSoundEffects() {
         val prev = BeeSoundEffects.enabled
         BeeSoundEffects.enabled = true
@@ -799,7 +814,7 @@ class BeeDcViewModel(
             existingId = 0L,
             name = entry.name,
             address = entry.server,
-            city = entry.country.ifBlank { "Другой" },
+            city = "",
             description = entry.description,
             encoding = HubEncoding.AUTO,
             nickOverride = "",
