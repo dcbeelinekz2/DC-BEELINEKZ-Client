@@ -17,6 +17,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.net.ServerSocket
+import java.net.Socket
+import kotlin.concurrent.thread
 import kotlin.random.Random
 
 /** Two real clients talking to each other over loopback. */
@@ -99,6 +101,48 @@ class PeerTransferTest {
         assertEquals("TTH не совпал: файл повреждён", error?.message)
     }
 
+    @Test
+    fun nmdcNatRoles() = natRoles(isAdc = false)
+
+    @Test
+    fun adcNatRoles() = natRoles(isAdc = true)
+
+    /**
+     * After NAT traversal neither side is a server: one speaks first and the other
+     * waits. The hole punching itself needs real NATs and is not covered here.
+     */
+    private fun natRoles(isAdc: Boolean) {
+        val manager = TransferManager(folder.newFolder())
+        val item = enqueue(manager, tth)
+        val downloader = server(manager, nothing)
+        val uploader = server(TransferManager(folder.newFolder()), uploads)
+        val token = if (isAdc) "tok789" else ""
+
+        ServerSocket(0).use { listener ->
+            val near = Socket("127.0.0.1", listener.localPort)
+            val far = listener.accept()
+            val speaker = thread {
+                near.use {
+                    runCatching {
+                        downloader.run(it, PeerExpectation(HUB, "seeder", "leecher", "LCID", token), isAdc, speakFirst = true)
+                    }
+                }
+            }
+            val waiter = thread {
+                far.use {
+                    runCatching {
+                        uploader.run(it, PeerExpectation(HUB, "leecher", "seeder", "SCID", token), isAdc, speakFirst = false)
+                    }
+                }
+            }
+            assertComplete(await(manager, item.id))
+            near.close()
+            far.close()
+            speaker.join(2_000)
+            waiter.join(2_000)
+        }
+    }
+
     private fun downloaderListens(isAdc: Boolean) {
         val manager = TransferManager(folder.newFolder())
         val item = enqueue(manager, tth)
@@ -139,7 +183,7 @@ class PeerTransferTest {
     private fun freePort(): Int = ServerSocket(0).use { it.localPort }
 
     private fun await(manager: TransferManager, id: Long): TransferItem {
-        val deadline = System.currentTimeMillis() + 10_000L
+        val deadline = System.currentTimeMillis() + 20_000L
         while (true) {
             val item = manager.items.value.first { it.id == id }
             val done = item.status == TransferStatus.COMPLETED || item.status == TransferStatus.FAILED

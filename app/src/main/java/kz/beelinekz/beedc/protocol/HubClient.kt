@@ -51,9 +51,9 @@ class HubClient(
     private val shareCatalog: ShareCatalog? = null,
     private val onAlert: (HubAlert) -> Unit = {},
     private val onHubConnected: (hubKey: String, hubName: String) -> Unit = { _, _ -> },
-    private val onPassivePeerBlocked: (peerNick: String, reason: String) -> Unit = { _, _ -> },
     private val onExpectPeer: (PeerExpectation) -> Unit = {},
     private val onConnectToMe: (ip: String, port: Int, expectation: PeerExpectation, isAdc: Boolean) -> Unit = { _, _, _, _ -> },
+    private val onNatConnect: (ip: String, port: Int, local: InetSocketAddress, expectation: PeerExpectation, isAdc: Boolean, speakFirst: Boolean) -> Unit = { _, _, _, _, _, _ -> },
     private val getPinnedKeyprint: (hubKey: String) -> String? = { null },
     private val onKeyprintPinned: (hubKey: String, keyprint: String) -> Unit = { _, _ -> }
 ) {
@@ -62,6 +62,7 @@ class HubClient(
     private val logIdGen = AtomicLong(1L)
     private val manualDisconnect = AtomicBoolean(false)
     private var myAdcCid = ""
+    private var utf8Balance = 0
 
     private var socket: Socket? = null
     private var outputStream: OutputStream? = null
@@ -116,10 +117,12 @@ class HubClient(
         currentConfig = config
         _protocol.value = config.address.protocol
         activeCharset = when (config.encoding) {
-            HubEncoding.AUTO, HubEncoding.UTF8 -> Charsets.UTF_8
-            HubEncoding.CP1251 -> runCatching { Charset.forName(config.encoding.charsetName) }
-                .getOrDefault(Charsets.UTF_8)
+            HubEncoding.UTF8 -> Charsets.UTF_8
+            // NMDC hubs default to CP1251; AUTO adapts to what others send.
+            HubEncoding.AUTO -> if (config.address.protocol.isNmdcFamily()) ChatCharset.CP1251 else Charsets.UTF_8
+            HubEncoding.CP1251 -> ChatCharset.CP1251
         }
+        utf8Balance = 0
 
         usersMap.clear()
         opSet.clear()
@@ -186,6 +189,8 @@ class HubClient(
 
     private fun openSocket(config: HubConnectConfig): Socket {
         val rawSocket = Socket()
+        // Lets a NAT traversal socket share this local port.
+        rawSocket.reuseAddress = true
         rawSocket.connect(InetSocketAddress(config.address.host, config.address.port), CONNECT_TIMEOUT_MS)
         rawSocket.soTimeout = 0
         rawSocket.tcpNoDelay = true
@@ -439,12 +444,9 @@ class HubClient(
         if (_connectionState.value !is HubConnectionState.Connected) return false
         val remotePeer = usersMap[remoteNick] ?: return false
         val active = cfg.connectionMode == ConnectionMode.ACTIVE && cfg.activePort in 1..65535
-
+        // Two passive users still get a request: the peer answers it with NAT traversal.
         if (!active && remotePeer.isPassive) {
-            val reason = "Пир $remoteNick в пассивном режиме. Чтобы качать у пассивных пользователей, включите «Активный режим» в настройках BeeDC."
-            appendSystemMessage(reason)
-            onPassivePeerBlocked(remoteNick, reason)
-            return false
+            AppDebugLog.info("C2C", "Пассивный пир $remoteNick: пробуем обход NAT")
         }
 
         if (cfg.address.protocol.isNmdcFamily()) {
@@ -471,7 +473,11 @@ class HubClient(
     }
 
     private fun expectation(cfg: HubConnectConfig, peerNick: String, token: String = "") =
-        PeerExpectation(sessionKey, peerNick, cfg.nick, myAdcCid, token)
+        PeerExpectation(sessionKey, peerNick, cfg.nick, myAdcCid, token, activeCharset)
+
+    /** The local end of the hub connection, reused for NAT traversal. */
+    private fun natLocal(): InetSocketAddress? =
+        socket?.takeIf { it.isConnected }?.let { InetSocketAddress(it.localAddress, it.localPort) }
 
     private fun resolveActiveIp(cfg: HubConnectConfig): String {
         if (cfg.activeIp.isNotBlank()) return cfg.activeIp.trim()
@@ -537,7 +543,8 @@ class HubClient(
                     commandBuf.reset()
                     if (bytes.isNotEmpty()) {
                         val rawLine = if (config.encoding == HubEncoding.AUTO) {
-                            AdcProtocol.decodeAutoBytes(bytes)
+                            learnCharset(bytes)
+                            ChatCharset.decode(bytes)
                         } else {
                             String(bytes, activeCharset)
                         }
@@ -552,6 +559,14 @@ class HubClient(
                 }
             }
         }
+    }
+
+    /** In AUTO mode we write in whatever most chat lines on this hub use. */
+    private fun learnCharset(bytes: ByteArray) {
+        if (bytes.firstOrNull() != '<'.code.toByte()) return
+        val utf8 = ChatCharset.looksUtf8(bytes) ?: return
+        utf8Balance = (utf8Balance + if (utf8) 1 else -1).coerceIn(-10, 10)
+        activeCharset = if (utf8Balance > 2) Charsets.UTF_8 else ChatCharset.CP1251
     }
 
     private suspend fun readAdcLoop(input: InputStream, config: HubConnectConfig) {
@@ -742,13 +757,25 @@ class HubClient(
                 }
             }
             is AdcProtocol.AdcEvent.RevConnectToMe -> {
-                if (config.connectionMode == ConnectionMode.ACTIVE && myAdcSid.isNotEmpty() &&
-                    config.activePort in 1..65535 && !event.proto.startsWith("ADCS", ignoreCase = true)
-                ) {
-                    val senderNick = sidToNick[event.fromSid] ?: event.fromSid
+                if (myAdcSid.isEmpty() || event.proto.startsWith("ADCS", ignoreCase = true)) return
+                val senderNick = sidToNick[event.fromSid] ?: event.fromSid
+                if (config.connectionMode == ConnectionMode.ACTIVE && config.activePort in 1..65535) {
                     onExpectPeer(expectation(config, senderNick, event.token))
                     sendRawAsync(AdcProtocol.buildConnectToMe(myAdcSid, event.fromSid, config.activePort, event.token))
+                } else {
+                    val local = natLocal() ?: return
+                    sendRawAsync(AdcProtocol.buildNat("DNAT", myAdcSid, event.fromSid, local.port, event.token))
                 }
+            }
+            is AdcProtocol.AdcEvent.Nat -> {
+                if (event.toSid != myAdcSid || event.proto.startsWith("ADCS", ignoreCase = true)) return
+                val senderNick = sidToNick[event.fromSid] ?: return
+                val peerIp = usersMap[senderNick]?.ip.orEmpty()
+                val local = natLocal() ?: return
+                // DNAT: we connect and speak first, then tell the peer our port. DRNT: we connect and wait.
+                val first = !event.isReply
+                onNatConnect(peerIp, event.port, local, expectation(config, senderNick, event.token), true, first)
+                if (first) sendRawAsync(AdcProtocol.buildNat("DRNT", myAdcSid, event.fromSid, local.port, event.token))
             }
             is AdcProtocol.AdcEvent.PasswordRequired -> {
                 appendSystemMessage("ADC-хаб требует пароль для ника ${config.nick}.")
@@ -979,18 +1006,30 @@ class HubClient(
             }
             is NmdcEvent.RevConnectToMe -> {
                 appendLog(LogDirection.INFO, "Peer ${event.remoteNick} requested reverse connect")
-                val resolvedIp = resolveActiveIp(config)
-                if (config.connectionMode == ConnectionMode.ACTIVE &&
-                    resolvedIp.isNotBlank() &&
-                    config.activePort in 1..65535
-                ) {
+                val ip = resolveActiveIp(config)
+                if (ip.isBlank()) return sentMyInfo
+                if (config.connectionMode == ConnectionMode.ACTIVE && config.activePort in 1..65535) {
                     onExpectPeer(expectation(config, event.remoteNick))
-                    sendRawAsync(NmdcProtocol.buildConnectToMe(event.remoteNick, resolvedIp, config.activePort))
+                    sendRawAsync(NmdcProtocol.buildConnectToMe(event.remoteNick, ip, config.activePort))
+                } else {
+                    natLocal()?.let {
+                        sendRawAsync(NmdcProtocol.buildNatConnectToMe(event.remoteNick, ip, it.port, "N", config.nick))
+                    }
                 }
             }
             is NmdcEvent.ConnectToMe -> {
-                appendLog(LogDirection.INFO, "ConnectToMe -> ${event.ip}:${event.port}")
-                onConnectToMe(event.ip, event.port, expectation(config, ""), false)
+                appendLog(LogDirection.INFO, "ConnectToMe -> ${event.ip}:${event.port}${event.natRole}")
+                if (event.natRole.isEmpty()) {
+                    onConnectToMe(event.ip, event.port, expectation(config, event.senderNick), false)
+                } else {
+                    val local = natLocal() ?: return sentMyInfo
+                    val first = event.natRole == "N"
+                    onNatConnect(event.ip, event.port, local, expectation(config, event.senderNick), false, first)
+                    val ip = resolveActiveIp(config)
+                    if (first && ip.isNotBlank() && event.senderNick.isNotBlank()) {
+                        sendRawAsync(NmdcProtocol.buildNatConnectToMe(event.senderNick, ip, local.port, "R", null))
+                    }
+                }
             }
             is NmdcEvent.StatusMessage -> {
                 appendMessage(
@@ -1035,7 +1074,7 @@ class HubClient(
     private fun sendRaw(command: String, charset: Charset = activeCharset) {
         val out = outputStream ?: return
         try {
-            val bytes = command.toByteArray(charset)
+            val bytes = ChatCharset.encode(command, charset)
             synchronized(sendLock) {
                 out.write(bytes)
                 out.flush()

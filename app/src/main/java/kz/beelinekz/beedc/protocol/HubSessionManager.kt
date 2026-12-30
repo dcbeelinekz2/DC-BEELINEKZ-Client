@@ -127,9 +127,9 @@ class HubSessionManager(
             shareCatalog = shareCatalog,
             onAlert = { _alerts.tryEmit(it) },
             onHubConnected = { _, hubName -> _connectedEvents.tryEmit(hubName) },
-            onPassivePeerBlocked = { peerNick, reason -> transferManager.failQueuedForPeer(peerNick, reason) },
             onExpectPeer = peerServer::expect,
             onConnectToMe = peerServer::connect,
+            onNatConnect = peerServer::connectNat,
             getPinnedKeyprint = getPinnedKeyprint,
             onKeyprintPinned = onKeyprintPinned
         ).also { created ->

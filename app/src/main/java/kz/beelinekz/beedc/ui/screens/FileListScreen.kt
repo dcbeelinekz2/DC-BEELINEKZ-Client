@@ -74,7 +74,8 @@ fun FileListScreen(
     onBack: () -> Unit,
     onEnqueueFile: (peerNick: String, hubKey: String?, file: FileListFile) -> Unit,
     onCopyFeedback: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    loadingText: String = "Распаковка files.xml.bz2…"
 ) {
     val clipboard = LocalClipboardManager.current
     var currentPath by rememberSaveable(fileList?.title) { mutableStateOf("") }
@@ -160,7 +161,7 @@ fun FileListScreen(
                             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(
-                                text = "Распаковка files.xml.bz2…",
+                                text = loadingText,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

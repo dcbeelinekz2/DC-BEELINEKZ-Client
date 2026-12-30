@@ -213,6 +213,8 @@ class TransferManager(
         }
 
         private fun complete(part: File, size: Long) {
+            // A new file list replaces the old one.
+            if (item.remotePath == PeerSession.FILE_LIST) File(downloadsDir, sanitizeFileName(item.fileName)).delete()
             val target = freeDestination(item.fileName)
             if (!part.renameTo(target)) throw PeerException("Не удалось сохранить файл", retryable = false)
             closers.remove(item.id)
@@ -259,13 +261,6 @@ class TransferManager(
             val status = _items.value.find { it.id == item.id }?.status
             if (status == null || !status.isActive) throw PeerException("Отменено", retryable = false)
         }
-    }
-
-    /** Marks everything waiting for this peer as failed, e.g. passive-to-passive. */
-    fun failQueuedForPeer(peerNick: String, reason: String) {
-        _items.value
-            .filter { it.status == TransferStatus.QUEUED && it.peerNick.equals(peerNick, ignoreCase = true) }
-            .forEach { finish(it.id, TransferStatus.FAILED, reason) }
     }
 
     fun cancel(itemId: Long) {

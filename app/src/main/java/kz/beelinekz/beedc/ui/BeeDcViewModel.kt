@@ -55,6 +55,14 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.withTimeoutOrNull
+import kz.beelinekz.beedc.protocol.TransferStatus
+import kz.beelinekz.beedc.util.ApkUpdater
 
 enum class ChatTab(val label: String) {
     PUBLIC("Общий"),
@@ -83,6 +91,10 @@ class BeeDcViewModel(
 
     val favoriteHubs: StateFlow<List<FavoriteHubEntity>> = hubRepository.favoriteHubs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private companion object {
+        const val FILE_LIST_TIMEOUT_MS = 90_000L
+    }
 
     val settings: StateFlow<ClientSettings> = clientPreferences.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ClientSettings())
@@ -134,6 +146,13 @@ class BeeDcViewModel(
 
     private val _openedFileList = MutableStateFlow<ParsedFileList?>(null)
     val openedFileList: StateFlow<ParsedFileList?> = _openedFileList.asStateFlow()
+
+    private val _fileListStatus = MutableStateFlow("")
+    val fileListStatus: StateFlow<String> = _fileListStatus.asStateFlow()
+    private var fileListJob: Job? = null
+
+    private val _updateProgress = MutableStateFlow<Int?>(null)
+    val updateProgress: StateFlow<Int?> = _updateProgress.asStateFlow()
 
     private val _isLoadingFileList = MutableStateFlow(false)
     val isLoadingFileList: StateFlow<Boolean> = _isLoadingFileList.asStateFlow()
@@ -440,15 +459,42 @@ class BeeDcViewModel(
         emitToast("Добавлено в очередь загрузок: ${result.fileName}")
     }
 
-    fun enqueueFileList(peerNick: String) {
+    /** Asks [peerNick] for the file list and opens it as soon as it arrives. */
+    fun requestFileList(peerNick: String): Boolean {
         val hubKey = sessionManager.currentSessionKey()
         if (hubKey == null || connectionState.value !is HubConnectionState.Connected) {
             emitToast("Нет активного подключения к хабу")
-            return
+            return false
         }
-        transferManager.enqueueFileList(hubKey, peerNick)
+        val request = transferManager.enqueueFileList(hubKey, peerNick)
         transferManager.pump()
-        emitToast("Запрошен файл-лист у $peerNick")
+        fileListJob?.cancel()
+        _openedFileList.value = null
+        _fileListError.value = null
+        _isLoadingFileList.value = true
+        _fileListStatus.value = "Запрашиваем файл-лист у $peerNick…"
+        fileListJob = viewModelScope.launch {
+            var lastError: String? = null
+            val finished = withTimeoutOrNull(FILE_LIST_TIMEOUT_MS) {
+                transferManager.items
+                    .map { list -> list.firstOrNull { it.id == request.id } }
+                    .onEach { item ->
+                        item?.errorMessage?.let {
+                            lastError = it
+                            _fileListStatus.value = it
+                        }
+                    }
+                    .first { it == null || it.status == TransferStatus.COMPLETED || it.status == TransferStatus.FAILED }
+            }
+            if (finished?.status == TransferStatus.COMPLETED) {
+                openRemoteFileList(finished)
+            } else {
+                _fileListError.value = lastError
+                    ?: "$peerNick не ответил. Запрос остаётся в очереди загрузок."
+                _isLoadingFileList.value = false
+            }
+        }
+        return true
     }
 
     fun enqueueFileListEntry(peerNick: String, hubKey: String?, file: FileListFile) {
@@ -475,7 +521,9 @@ class BeeDcViewModel(
             emitToast("Файл-лист ещё не сохранён")
             return
         }
-        viewModelScope.launch {
+        fileListJob?.cancel()
+        fileListJob = viewModelScope.launch {
+            _fileListStatus.value = "Распаковка files.xml.bz2…"
             _isLoadingFileList.value = true
             _fileListError.value = null
             _openedFileList.value = null
@@ -772,6 +820,39 @@ class BeeDcViewModel(
         }
     }
 
+    /** Downloads the new APK, verifies it and opens the system installer. */
+    fun installUpdate(context: Context) {
+        val update = _updateCheckResult.value as? UpdateCheckResult.UpdateAvailable ?: return
+        val apkUrl = update.apkDownloadUrl ?: return
+        if (_updateProgress.value != null) return
+        val app = context.applicationContext
+        _updateProgress.value = 0
+        viewModelScope.launch {
+            try {
+                val apk = ApkUpdater.download(app, apkUrl, update.sha256Url) { _updateProgress.value = it }
+                ApkUpdater.install(app, apk)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppDebugLog.error("Update", "Не удалось установить обновление: ${e.message}", e)
+                emitToast("Не удалось обновить: ${e.message}")
+            } finally {
+                _updateProgress.value = null
+            }
+        }
+    }
+
+    private fun checkForUpdatesOnStart() {
+        viewModelScope.launch {
+            val repo = clientPreferences.settingsFlow.first().updateRepo
+            val result = UpdateChecker.checkLatestRelease(repo, BuildConfig.VERSION_NAME)
+            if (result is UpdateCheckResult.UpdateAvailable) {
+                _updateCheckResult.value = result
+                emitToast("Доступна версия ${result.latestTag}: Настройки → Обновления")
+            }
+        }
+    }
+
     fun updateBackgroundService(context: Context, enabled: Boolean) {
         viewModelScope.launch {
             clientPreferences.update { it.copy(backgroundService = enabled) }
@@ -821,6 +902,11 @@ class BeeDcViewModel(
 
     fun emitToast(message: String) {
         _snackbarEvents.tryEmit(message)
+    }
+
+    // Last, so that every property is initialised.
+    init {
+        checkForUpdatesOnStart()
     }
 
     class Factory(

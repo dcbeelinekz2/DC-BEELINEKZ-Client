@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Person
@@ -78,6 +79,7 @@ fun UsersScreen(
     onSortChange: (UserSortMode) -> Unit,
     onOpenPrivateChat: (String) -> Unit,
     onRequestFileList: (String) -> Unit,
+    onRefresh: () -> Unit,
     onGoToHubs: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -121,11 +123,23 @@ fun UsersScreen(
                 Spacer(modifier = Modifier.height(8.dp))
             }
 
-            Text(
-                text = "Пользователи хаба",
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Пользователи хаба",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                if (activeSessionKey != null) {
+                    IconButton(onClick = onRefresh) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Обновить хаб",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(6.dp))
             BeeStripeRibbon(height = 3.dp)
             Spacer(modifier = Modifier.height(12.dp))

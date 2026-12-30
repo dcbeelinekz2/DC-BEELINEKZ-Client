@@ -201,6 +201,8 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
     val debugLogs by viewModel.debugLogs.collectAsStateWithLifecycle()
     val debugErrorCount = remember(debugLogs) { debugLogs.count { it.isErrorOrCrash } }
     val updateCheckResult by viewModel.updateCheckResult.collectAsStateWithLifecycle()
+    val updateProgress by viewModel.updateProgress.collectAsStateWithLifecycle()
+    val fileListStatus by viewModel.fileListStatus.collectAsStateWithLifecycle()
     val publicHubs by viewModel.publicHubs.collectAsStateWithLifecycle()
     val isLoadingPublicHubs by viewModel.isLoadingPublicHubs.collectAsStateWithLifecycle()
     val publicHubsError by viewModel.publicHubsError.collectAsStateWithLifecycle()
@@ -419,6 +421,9 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
                                         navigateTo(ROUTE_SEARCH)
                                     }
                                 },
+                                onRequestFileList = { nick ->
+                                    if (viewModel.requestFileList(nick)) navController.navigate(ROUTE_FILE_LIST)
+                                },
                                 onClearChat = viewModel::clearChat,
                                 onClearRawLog = viewModel::clearRawLog,
                                 onReconnect = viewModel::reconnect,
@@ -465,9 +470,9 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
                                     navigateTo(ROUTE_CHAT)
                                 },
                                 onRequestFileList = { nick ->
-                                    viewModel.enqueueFileList(nick)
-                                    navController.navigate(ROUTE_TRANSFERS)
+                                    if (viewModel.requestFileList(nick)) navController.navigate(ROUTE_FILE_LIST)
                                 },
+                                onRefresh = viewModel::reconnect,
                                 onGoToHubs = { navigateTo(ROUTE_HUBS) }
                             )
                         }
@@ -540,6 +545,8 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
                                 onDebugModeChange = viewModel::updateDebugMode,
                                 onOpenDebugLog = { navController.navigate(ROUTE_DEBUG_LOG) },
                                 onCheckUpdates = viewModel::checkForUpdates,
+                                updateProgress = updateProgress,
+                                onInstallUpdate = { viewModel.installUpdate(context) },
                                 onPickShareFolder = { uri -> viewModel.indexShareFolder(context, uri) },
                                 onClearShareIndex = viewModel::clearShareIndex,
                                 onPreviewOwnShare = {
@@ -572,6 +579,7 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
                                 fileList = openedFileList,
                                 isLoading = isLoadingFileList,
                                 errorMessage = fileListError,
+                                loadingText = fileListStatus,
                                 onBack = { navController.popBackStack() },
                                 onEnqueueFile = { peer, hubKey, file ->
                                     viewModel.enqueueFileListEntry(peer, hubKey, file)

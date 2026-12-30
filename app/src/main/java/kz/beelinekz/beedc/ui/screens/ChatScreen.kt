@@ -31,6 +31,8 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -62,6 +64,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.animation.AnimatedVisibility
@@ -78,6 +81,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kz.beelinekz.beedc.R
+import kz.beelinekz.beedc.protocol.ChatCharset
 import kz.beelinekz.beedc.protocol.ChatKind
 import kz.beelinekz.beedc.protocol.ChatMessage
 import kz.beelinekz.beedc.protocol.HubConnectionState
@@ -122,6 +126,7 @@ fun ChatScreen(
     onTabChange: (ChatTab) -> Unit,
     onSelectPmPeer: (String) -> Unit,
     onSendMessage: (String) -> Unit,
+    onRequestFileList: (String) -> Unit,
     onClearChat: () -> Unit,
     onClearRawLog: () -> Unit,
     onReconnect: () -> Unit,
@@ -137,6 +142,7 @@ fun ChatScreen(
     val clipboard = LocalClipboardManager.current
     val coroutineScope = rememberCoroutineScope()
     var input by rememberSaveable { mutableStateOf("") }
+    var nickMenu by remember { mutableStateOf<String?>(null) }
     val chatListState = rememberLazyListState()
     val rawListState = rememberLazyListState()
 
@@ -162,6 +168,38 @@ fun ChatScreen(
             val lastVisible = state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             total == 0 || lastVisible >= total - 3
         }
+    }
+
+    fun submit() {
+        if (input.isBlank()) return
+        val text = if (activeTab == ChatTab.RAW) input
+        else ChatCharset.capitalizeMessage(input, messages.mapTo(HashSet()) { it.sender })
+        onSendMessage(text)
+        input = ""
+    }
+
+    nickMenu?.let { nick ->
+        AlertDialog(
+            onDismissRequest = { nickMenu = null },
+            title = { Text(nick, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column {
+                    TextButton(onClick = {
+                        nickMenu = null
+                        input = "$nick: " + input
+                    }, modifier = Modifier.fillMaxWidth()) { Text("Ответить в чате") }
+                    TextButton(onClick = {
+                        nickMenu = null
+                        onSelectPmPeer(nick)
+                    }, modifier = Modifier.fillMaxWidth()) { Text("Личное сообщение") }
+                    TextButton(onClick = {
+                        nickMenu = null
+                        onRequestFileList(nick)
+                    }, modifier = Modifier.fillMaxWidth()) { Text("Файл-лист") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { nickMenu = null }) { Text("Отмена") } }
+        )
     }
 
     val matchingCommands = remember(input) {
@@ -233,11 +271,11 @@ fun ChatScreen(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (connectionState is HubConnectionState.Error) {
+                    if (activeSessionKey != null) {
                         IconButton(onClick = onReconnect) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Переподключить",
+                                contentDescription = "Обновить хаб",
                                 tint = MaterialTheme.colorScheme.primary
                             )
                         }
@@ -337,7 +375,7 @@ fun ChatScreen(
                                             msg = msg,
                                             fontSizeSp = chatFontSizeSp,
                                             showTimestamps = showTimestamps,
-                                            onNickClick = onSelectPmPeer,
+                                            onNickClick = { nickMenu = it },
                                             onHubLinkClick = onHubLinkClick,
                                             onMagnetLinkClick = onMagnetLinkClick,
                                             onLongCopy = {
@@ -513,13 +551,12 @@ fun ChatScreen(
                             MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface)
                         },
                         maxLines = 3,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = {
-                            if (input.isNotBlank()) {
-                                onSendMessage(input)
-                                input = ""
-                            }
-                        }),
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = if (activeTab == ChatTab.RAW) KeyboardCapitalization.None
+                            else KeyboardCapitalization.Sentences,
+                            imeAction = ImeAction.Send
+                        ),
+                        keyboardActions = KeyboardActions(onSend = { submit() }),
                         shape = RoundedCornerShape(12.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = MaterialTheme.colorScheme.primary,
@@ -528,12 +565,7 @@ fun ChatScreen(
                         modifier = Modifier.weight(1f).testTag("chat_input_field")
                     )
                     Surface(
-                        onClick = {
-                            if (input.isNotBlank()) {
-                                onSendMessage(input)
-                                input = ""
-                            }
-                        },
+                        onClick = { submit() },
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(50.dp).testTag("chat_send_button")

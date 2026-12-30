@@ -6,7 +6,7 @@ object NmdcProtocol {
     const val DEFAULT_HUB_PORT = 411
     const val CLIENT_VERSION = "1,0091"
     const val CLIENT_NAME = "BeeDC"
-    const val CLIENT_VERSION_TAG = "2.0"
+    const val CLIENT_VERSION_TAG = "2.1"
 
     private val idGenerator = AtomicLong(1L)
     private val escapedBytes = setOf(0, 5, 36, 96, 124, 126)
@@ -161,7 +161,7 @@ object NmdcProtocol {
         val tag = "<$CLIENT_NAME V:$CLIENT_VERSION_TAG,M:$modeChar,H:1/0/0,S:2>"
         val safeConn = sanitizeField(connectionSpeed).ifEmpty { "100" }
         val safeEmail = sanitizeField(email)
-        val flagByte = 1.toChar()
+        val flagByte = (if (mode == ConnectionMode.ACTIVE) 0x01 else 0x21).toChar()
         return "\$MyINFO \$ALL $safeNick $safeDesc$tag\$ \$$safeConn$flagByte\$$safeEmail\$${shareBytes.coerceAtLeast(0L)}\$|"
     }
 
@@ -207,6 +207,12 @@ object NmdcProtocol {
     fun buildConnectToMe(targetNick: String, ip: String, port: Int): String =
         "\$ConnectToMe ${sanitizeNick(targetNick)} $ip:$port|"
 
+    /** `N` asks the peer to start NAT traversal, `R` answers it. */
+    fun buildNatConnectToMe(targetNick: String, ip: String, port: Int, role: String, myNick: String?): String {
+        val sender = myNick?.let { " ${sanitizeNick(it)}" }.orEmpty()
+        return "\$ConnectToMe ${sanitizeNick(targetNick)} $ip:$port$role$sender|"
+    }
+
     fun buildSearchResult(
         myNick: String,
         remotePath: String,
@@ -222,6 +228,20 @@ object NmdcProtocol {
         val hubField = if (tth.isNotBlank()) "TTH:$tth" else hubName.ifBlank { "BeeDC" }
         val suffix = if (targetNick != null) "$sep$targetNick" else ""
         return "\$SR ${sanitizeNick(myNick)} $dcPath$sep$sizeBytes $freeSlots/$totalSlots$sep$hubField$suffix|"
+    }
+
+    /** `<me> <ip>:<port>[N|R] [<sender>]`; a trailing `S` means TLS, which we do not speak. */
+    private fun parseConnectToMe(payload: String): NmdcEvent? {
+        val parts = payload.trim().split(" ")
+        if (parts.size < 2) return null
+        val endpoint = parts[1]
+        val colon = endpoint.lastIndexOf(':')
+        if (colon <= 0) return null
+        val tail = endpoint.substring(colon + 1)
+        val port = tail.takeWhile { it.isDigit() }.toIntOrNull() ?: return null
+        val suffix = tail.dropWhile { it.isDigit() }
+        if ('S' in suffix) return null
+        return NmdcEvent.ConnectToMe(parts[0], endpoint.substring(0, colon), port, suffix, parts.getOrNull(2).orEmpty())
     }
 
     fun parseLine(rawLine: String): NmdcEvent? {
@@ -278,16 +298,7 @@ object NmdcProtocol {
                 val parts = line.substring(16).trim().split(" ")
                 if (parts.size >= 2) NmdcEvent.RevConnectToMe(parts[0], parts[1]) else null
             }
-            line.startsWith("\$ConnectToMe ") -> {
-                val parts = line.substring(13).trim().split(" ")
-                if (parts.size >= 2) {
-                    val endpoint = parts[1]
-                    val colon = endpoint.lastIndexOf(':')
-                    val ip = if (colon > 0) endpoint.substring(0, colon) else endpoint
-                    val port = if (colon > 0) endpoint.substring(colon + 1).toIntOrNull() ?: 0 else 0
-                    NmdcEvent.ConnectToMe(parts[0], ip, port)
-                } else null
-            }
+            line.startsWith("\$ConnectToMe ") -> parseConnectToMe(line.substring(13))
             line.startsWith("<") -> {
                 val endNick = line.indexOf("> ")
                 if (endNick > 1) {
