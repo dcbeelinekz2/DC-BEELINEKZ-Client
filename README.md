@@ -49,17 +49,15 @@
 - **История поиска** — последние 8 запросов в виде чипов быстрого повтора (хранится в DataStore).
 - Копирование **TTH** и готовых **magnet-ссылок**, а также добавление любого источника в очередь загрузок.
 
-### 6. Очередь загрузок и прямые C2C-передачи (NMDC + ADC)
-- Отдельный экран **Очередь загрузок** (доступен по значку загрузки со счётчиком на экранах «Хабы» и «Поиск»).
-- **Пассивный и активный режимы**:
-  - Встроенный **TCP-слушатель (`PeerServer`)** для активного режима (запускается и останавливается прямо из настроек с отображением рабочего порта).
-  - Обработка входящего `$ConnectToMe`, `$RevConnectToMe` (NMDC) и `DCTM`/`DRCM` (ADC/ADCS).
-- **Двусторонняя передача**:
-  - Загрузка файлов и файл-листов по `$ADCGET` / `$ADCSND`.
-  - Раздача сгенерированных `files.xml` и BZip2-сжатого `files.xml.bz2`, а также реальных SAF-файлов в ответ на NMDC `$ADCGET` / `$Get` и ADC `CGET`.
-- Отображение прогресса, скачанного объёма и текущей скорости (`Б/с`, `КБ/с`, `МБ/с`).
-- Управление элементами: отмена, повторный запрос, удаление и очистка завершённых.
-- Файлы сохраняются во внутреннюю директорию приложения `filesDir/downloads`.
+### 6. Скачивание и раздача (NMDC + ADC)
+- **Докачка** с места обрыва (`$ADCGET` / `CGET` со смещением).
+- **Проверка TTH** (Tiger Tree Hash) после загрузки; повреждённые данные удаляются.
+- **Постоянная очередь**: переживает перезапуск приложения.
+- **Автоповтор** с паузой от 15 секунд до 5 минут, до 8 попыток без прогресса.
+- Следующие файлы того же пира качаются по уже открытому соединению.
+- **Активный режим** — встроенный TCP-слушатель, **пассивный** — клиент сам подключается по `$ConnectToMe` / `DCTM`. Отдача файлов работает в обоих.
+- До **3 одновременных отдач**; файл-листы (`files.xml.bz2`) отдаются без ограничения.
+- Готовые файлы лежат во внутренней папке приложения, их можно открыть или переслать из очереди.
 
 ### 7. Фоновая служба и уведомления
 - Foreground Service (`foregroundServiceType="dataSync"`) с постоянным уведомлением о количестве активных хабов и кнопкой **«Отключить всё»**.
@@ -68,7 +66,7 @@
 
 ### 8. Профиль, реальная и виртуальная (фейковая) шара, оформление
 - Настройка профиля (`$MyINFO` / `BINF`): ник, описание/город, канал (Мбит/с), e-mail, ручной объём шары (ГБ).
-- **Индексация локальной папки шары (SAF)** — выбор директории через системный `OpenDocumentTree` с автоматическим подсчётом файлов, размеров и формированием реальных **`files.xml`** и **`files.xml.bz2`** (Apache Commons Compress BZip2) + ответами на поисковые запросы `$Search` / `BSCH`.
+- **Индексация локальной папки шары (SAF)** — выбор директории через системный `OpenDocumentTree` с подсчётом TTH каждого файла (повторно хешируются только изменённые), размеров и формированием реальных **`files.xml`** и **`files.xml.bz2`** (Apache Commons Compress BZip2) + ответами на поисковые запросы `$Search` / `BSCH`.
 - **Виртуальная (фейковая) шара** — отдельный явно помеченный режим симуляции в настройках: задаётся нужный объём (быстрые пресеты `50 ГБ`, `250 ГБ`, `1 ТБ`, `5 ТБ` или любое число), количество виртуальных файлов и имя виртуальной папки. Объём автоматически подставляется в `$MyINFO` / `BINF` и добавляется в `files.xml.bz2` (при попытке скачать виртуальный файл пир получает корректный ответ `$Error File Not Available` / `CSTA 151`).
 - **Темы оформления**: *Тёмная Bee*, *Светлая Bee* и *Системная*.
 - **Адаптивная вёрстка**: `NavigationBar` на смартфонах и `NavigationRail` на широких экранах (планшеты / складные устройства), поддержка `edge-to-edge` и безопасных отступов.
@@ -92,20 +90,14 @@
 
 ## Стек технологий и структура проекта
 
-- **Язык:** Kotlin, Coroutines, StateFlow / SharedFlow
-- **UI:** Jetpack Compose, Material Design 3, Navigation Compose
-- **Хранение данных:**
-  - Room — избранные хабы (`favorite_hubs`)
-  - DataStore Preferences — профиль, сетевые настройки, тема, индекс шары, виртуальная шара, история поиска
-- **Сжатие:** Apache Commons Compress (`BZip2CompressorOutputStream`) для `files.xml.bz2`
-- **Сеть и протоколы:** `java.net.Socket`, `java.net.ServerSocket`, `javax.net.ssl.SSLSocket`
-- **Фоновая работа:** Foreground Service (`dataSync`), NotificationCompat
+Kotlin, Coroutines, Jetpack Compose (Material 3), Room, DataStore, Apache Commons Compress, Bouncy Castle (Tiger). Минимум Android 7.0 (API 24).
 
-Основные модули в `app/src/main/java/com/example/`:
-- `protocol/` — `NmdcProtocol.kt`, `AdcProtocol.kt`, `NmdcModels.kt`, `HubClient.kt`, `HubSessionManager.kt`, `TransferManager.kt`, `PeerServer.kt`
-- `data/local/` — `FavoriteHubEntity.kt`, `HubDatabase.kt`, `ClientPreferences.kt`, `HubImportExport.kt`, `ShareIndexer.kt`, `ShareCatalog.kt`
-- `service/` — `BeeDcService.kt`
-- `ui/` — `BeeDcViewModel.kt`, `theme/`, `components/`, `screens/` (`HubsScreen`, `ChatScreen`, `UsersScreen`, `SearchScreen`, `TransfersScreen`, `SettingsScreen`)
+Код в `app/src/main/java/kz/beelinekz/beedc/`:
+
+- `protocol/` — хабы (`HubClient`, `NmdcProtocol`, `AdcProtocol`) и обмен файлами: `PeerServer` (соединения), `PeerSession` (протокол клиент–клиент), `TransferManager` (очередь), `TigerTree` (TTH)
+- `data/local/` — избранное, настройки, шара, импорт и экспорт
+- `service/` — фоновая служба
+- `ui/` — экраны Compose
 
 ---
 
@@ -115,33 +107,22 @@
 - Имена скачиваемых файлов очищаются от разделителей путей и ограничиваются внутренней папкой `filesDir/downloads` с проверкой канонического пути.
 - Пароли в командах `$MyPass` и `HPAS` маскируются в журнале протокола.
 - Выбор папки шары и импорт/экспорт работают через zero-permission Android SAF без запроса `READ_EXTERNAL_STORAGE` / `READ_MEDIA_*`.
-- TLS-соединения проверяют сертификаты по системному хранилищу Android (допуск самоподписанных сертификатов включается пользователем вручную).
+- Соединения между клиентами идут без TLS.
+- TLS-соединения с хабами проверяют сертификаты по системному хранилищу Android (допуск самоподписанных сертификатов включается пользователем вручную).
 
 ---
 
-## Сборка в GitHub Actions (`.github/workflows/build-apk.yml`)
+## Установка
 
-В репозитории настроен готовый workflow **Build Android APK**, который автоматически запускается при `push`, `pull_request` и вручную (`workflow_dispatch`):
+Скачайте APK из [последнего релиза](https://github.com/dcbeelinekz2/DC-BEELINEKZ-Client/releases/latest).
 
-1. Настраивает **JDK 21**, **Android SDK** и кэш **Gradle**.
-2. Генерирует временный `debug.keystore` в CI-раннере (если отсутствует в репозитории).
-3. Прогоняет модульные тесты (`NmdcProtocolTest`).
-4. Собирает **Debug APK** и загружает его в артефакт `BeeDC-debug-apk`.
-5. **Опциональная сборка Release APK**: если в GitHub → *Settings → Secrets and variables → Actions* добавлены секреты `RELEASE_KEYSTORE_BASE64`, `STORE_PASSWORD` и `KEY_PASSWORD`, дополнительно собирается и публикуется `BeeDC-release-apk`.
-
----
-
-## Локальная сборка и тестирование
-
-Запуск модульных тестов протокола, `files.xml.bz2` и виртуальной шары:
+## Сборка
 
 ```bash
-./gradlew :app:testDebugUnitTest --tests "com.example.NmdcProtocolTest"
+./gradlew :app:testDebugUnitTest      # тесты, включая обмен файлами между двумя клиентами
+./gradlew :app:assembleRelease        # APK
 ```
 
-Сборка debug-версии APK:
+GitHub Actions тестирует и собирает каждый push и pull request в `main`. Если для `versionName` ещё нет релиза, он создаётся автоматически с описанием из `RELEASE_NOTES.md`.
 
-```bash
-./gradlew :app:assembleDebug
-```
-
+Чтобы обновления устанавливались поверх прошлой версии, добавьте в *Settings → Secrets and variables → Actions* секреты `RELEASE_KEYSTORE_BASE64`, `STORE_PASSWORD`, `KEY_PASSWORD` (алиас ключа — `upload`). Без них APK подписывается временным отладочным ключом.
