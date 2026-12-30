@@ -142,10 +142,10 @@ class TransferManager(
     }
 
     @Synchronized
-    override fun claim(hubKey: String?, peerNick: String): Download? {
+    override fun claim(hubKey: String, peerNick: String): Download? {
         if (peerNick.isBlank()) return null
         val ofPeer = _items.value.filter {
-            it.peerNick.equals(peerNick, ignoreCase = true) && (hubKey == null || it.hubKey == hubKey)
+            it.peerNick.equals(peerNick, ignoreCase = true) && it.hubKey == hubKey
         }
         if (ofPeer.any { it.status.isActive }) return null
         // Newest items are at the head of the list, so the last one is the oldest.
@@ -237,8 +237,8 @@ class TransferManager(
             AppDebugLog.warn("Transfer", "${current.fileName} от ${current.peerNick}: $reason")
             val downloaded = partFile(item).length()
             // Progress since the last attempt resets the retry counter.
-            val attempts = if (downloaded > offset) 1 else current.attempts + 1
-            if (retryable && attempts <= MAX_ATTEMPTS) {
+            val attempts = if (downloaded > offset) 0 else current.attempts
+            if (retryable && attempts < MAX_ATTEMPTS) {
                 update(item.id) {
                     it.copy(
                         status = TransferStatus.QUEUED,

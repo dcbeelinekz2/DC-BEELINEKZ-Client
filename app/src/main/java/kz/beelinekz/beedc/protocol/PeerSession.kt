@@ -32,7 +32,7 @@ interface Download {
 
 interface DownloadSource {
     /** Takes the next queued file for this peer, or null if there is none or the peer is busy. */
-    fun claim(hubKey: String?, peerNick: String): Download?
+    fun claim(hubKey: String, peerNick: String): Download?
 }
 
 /** A shared file or generated file list offered to peers. */
@@ -108,7 +108,8 @@ class PeerSession(
             val lock = peerLock ?: return
             if (sentChoice) return
             sentChoice = true
-            download = downloads.claim(expectation?.hubKey, peerNick)
+            // Only download from peers we actually asked to connect.
+            download = expectation?.let { downloads.claim(it.hubKey, peerNick) }
             download?.attach(wire::close)
             myNumber = if (download != null) Random.nextInt(10_000, 32_000) else 1
             wire.send("\$Supports MiniSlots XmlBZList ADCGet TTHF")
@@ -150,7 +151,7 @@ class PeerSession(
             val wantsDownload = peerDirection.equals("Download", ignoreCase = true)
             val current = download
             if (current != null && (!wantsDownload || myNumber > peerNumber)) {
-                downloadLoop(current, expectation?.hubKey, peerNick) { nmdcGet(wire, it, peerSupportsTth) }
+                downloadLoop(current, expectation?.hubKey.orEmpty(), peerNick) { nmdcGet(wire, it, peerSupportsTth) }
             } else {
                 current?.fail("Пир сам запросил загрузку, повторим позже", retryable = true)
                 download = null
@@ -306,7 +307,7 @@ class PeerSession(
     // ---- shared ----------------------------------------------------------
 
     /** Keeps the connection open while there are more queued files for this peer. */
-    private fun downloadLoop(first: Download, hubKey: String?, peerNick: String, get: (Download) -> Unit) {
+    private fun downloadLoop(first: Download, hubKey: String, peerNick: String, get: (Download) -> Unit) {
         var current: Download? = first
         while (current != null) {
             try {
