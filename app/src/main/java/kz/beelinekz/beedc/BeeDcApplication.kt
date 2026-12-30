@@ -107,6 +107,7 @@ class BeeDcApplication : Application() {
                 pinnedKeyprintsCache.putAll(initial.pinnedKeyprints)
                 AppDebugLog.isDebugEnabled = initial.debugModeEnabled
                 BeeSoundEffects.enabled = initial.soundEffectsEnabled
+                BeeSoundEffects.muted = initial.doNotDisturb
                 BeeSoundEffects.volumePercent = initial.soundVolumePercent
                 shareCatalog.loadInitial(
                     FakeShareConfig(
@@ -132,9 +133,8 @@ class BeeDcApplication : Application() {
         appScope.launch {
             sessionManager.alerts.collect { alert ->
                 BeeSoundEffects.playMessageAlert()
-                val bgEnabled = runCatching { clientPreferences.settingsFlow.first().backgroundService }
-                    .getOrDefault(true)
-                if (bgEnabled) {
+                val current = runCatching { clientPreferences.settingsFlow.first() }.getOrNull()
+                if (current?.doNotDisturb != true && current?.backgroundService != false) {
                     BeeDcService.postAlertNotification(this@BeeDcApplication, alert)
                 }
             }

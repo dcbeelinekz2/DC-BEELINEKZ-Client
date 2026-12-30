@@ -100,6 +100,7 @@ class TransferManager(
             totalBytes = totalBytes.coerceAtLeast(0L)
         )
         _items.update { listOf(item) + it }
+        Trace.log("QUEUE ${item.peerNick}: ${item.remotePath} tth=${item.tth} size=${item.totalBytes}")
         save()
         return item
     }
@@ -127,7 +128,14 @@ class TransferManager(
             .values
             .forEach { waiting ->
                 val peer = waiting.first()
-                if (!requestConnection(peer.hubKey, peer.peerNick)) return@forEach
+                if (!requestConnection(peer.hubKey, peer.peerNick)) {
+                    waiting.filter { it.errorMessage != WAITING_FOR_PEER }.forEach { item ->
+                        Trace.log("QUEUE ${item.peerNick}: не на хабе или хаб отключён")
+                        update(item.id) { it.copy(errorMessage = WAITING_FOR_PEER) }
+                    }
+                    return@forEach
+                }
+                Trace.log("QUEUE ${peer.peerNick}: запрошено соединение")
                 waiting.forEach { item ->
                     if (item.attempts >= MAX_ATTEMPTS) {
                         finish(item.id, TransferStatus.FAILED, "Пир не отвечает")
@@ -229,6 +237,7 @@ class TransferManager(
                 )
             }
             save()
+            Trace.log("QUEUE ${item.peerNick}: скачан ${target.name} ($size Б)")
             AppDebugLog.info("Transfer", "Загрузка завершена: ${target.name} ($size Б)")
         }
 
@@ -379,6 +388,7 @@ class TransferManager(
     private fun backoff(attempt: Int): Long = (15_000L shl (attempt - 1).coerceIn(0, 5)).coerceAtMost(300_000L)
 
     companion object {
+        const val WAITING_FOR_PEER = "Ждём пользователя: его нет на хабе или хаб отключён"
         const val MAX_ATTEMPTS = 8
         private const val PROGRESS_INTERVAL_MS = 350L
         private const val BUFFER_BYTES = 64 * 1024

@@ -61,6 +61,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.withTimeoutOrNull
+import kz.beelinekz.beedc.protocol.Trace
 import kz.beelinekz.beedc.protocol.TransferStatus
 import kz.beelinekz.beedc.util.ApkUpdater
 
@@ -442,6 +443,10 @@ class BeeDcViewModel(
     }
 
     fun enqueueSearchDownload(result: SearchResult) {
+        Trace.log(
+            "SEARCH выбрано: nick=${result.ownerNick} path=${result.filePath} tth=${result.tth} " +
+                "size=${result.sizeBytes} slots=${result.freeSlots}/${result.totalSlots}"
+        )
         val hubKey = sessionManager.currentSessionKey()
         if (hubKey == null || connectionState.value !is HubConnectionState.Connected) {
             emitToast("Нет активного подключения к хабу")
@@ -786,6 +791,12 @@ class BeeDcViewModel(
         BeeSoundEffects.enabled = prev
     }
 
+    fun updateDoNotDisturb(enabled: Boolean) {
+        BeeSoundEffects.muted = enabled
+        viewModelScope.launch { clientPreferences.update { it.copy(doNotDisturb = enabled) } }
+        emitToast(if (enabled) "Не беспокоить: звуки и уведомления выключены" else "Звуки и уведомления включены")
+    }
+
     fun updateDebugMode(enabled: Boolean) {
         AppDebugLog.isDebugEnabled = enabled
         if (enabled) AppDebugLog.info("Debug", "Подробный режим отладки включён")
@@ -838,6 +849,21 @@ class BeeDcViewModel(
                 emitToast("Не удалось обновить: ${e.message}")
             } finally {
                 _updateProgress.value = null
+            }
+        }
+    }
+
+    /** Says why a download failed and where the report for it is. */
+    private fun reportFailedDownloads() {
+        viewModelScope.launch {
+            var known: Set<Long>? = null
+            transferManager.items.collect { items ->
+                val failed = items.filter { it.status == TransferStatus.FAILED }
+                val before = known
+                known = failed.mapTo(HashSet()) { it.id }
+                failed.firstOrNull { before != null && it.id !in before }?.let {
+                    emitToast("Не скачалось: ${it.errorMessage}. Отчёт: Настройки → журнал отладки → «Поделиться»")
+                }
             }
         }
     }
@@ -907,6 +933,7 @@ class BeeDcViewModel(
     // Last, so that every property is initialised.
     init {
         checkForUpdatesOnStart()
+        reportFailedDownloads()
     }
 
     class Factory(

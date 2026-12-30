@@ -181,8 +181,14 @@ class PeerSession(
             download.tth != null && supportsTth -> "TTH/${download.tth}"
             else -> download.remotePath.replace('\\', '/')
         }
-        wire.send("\$ADCGET file ${NmdcEscape.escape(target)} ${download.offset} -1")
-        val response = wire.read() ?: throw PeerException("Пир закрыл соединение до начала передачи")
+        fun request(name: String): String {
+            wire.send("\$ADCGET file ${NmdcEscape.escape(name)} ${download.offset} -1")
+            return wire.read() ?: throw PeerException("Пир закрыл соединение до начала передачи")
+        }
+        var response = request(target)
+        if (target.startsWith("TTH/") && response.startsWith("\$Error ")) {
+            response = request(download.remotePath.replace('\\', '/'))
+        }
         when {
             response.startsWith("\$MaxedOut") -> throw PeerException("У пользователя нет свободных слотов")
             response.startsWith("\$Error ") -> {
@@ -276,8 +282,14 @@ class PeerSession(
             download.tth != null -> "TTH/${download.tth}"
             else -> "/" + download.remotePath.replace('\\', '/').trimStart('/')
         }
-        wire.send("CGET file ${AdcProtocol.escapeField(target)} ${download.offset} -1")
-        val response = wire.read() ?: throw PeerException("ADC-пир закрыл соединение до начала передачи")
+        fun request(name: String): String {
+            wire.send("CGET file ${AdcProtocol.escapeField(name)} ${download.offset} -1")
+            return wire.read() ?: throw PeerException("ADC-пир закрыл соединение до начала передачи")
+        }
+        var response = request(target)
+        if (target.startsWith("TTH/") && response.startsWith("CSTA 151")) {
+            response = request("/" + download.remotePath.replace('\\', '/').trimStart('/'))
+        }
         if (response.startsWith("CSTA ")) throw adcError(response)
         if (!response.startsWith("CSND ")) throw PeerException("Неожиданный ADC-ответ: ${response.take(80)}")
         receive(wire, download, response.split(' '))

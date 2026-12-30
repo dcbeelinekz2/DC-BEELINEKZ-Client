@@ -502,7 +502,12 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
                                 onClearHistory = viewModel::clearSearchHistory,
                                 onClearResults = viewModel::clearSearchResults,
                                 onEnqueueDownload = { item ->
-                                    viewModel.enqueueSearchDownload(item)
+                                    if (!item.isDirectory) {
+                                        viewModel.enqueueSearchDownload(item)
+                                    } else if (viewModel.requestFileList(item.ownerNick)) {
+                                        viewModel.emitToast("Это папка: выберите файлы в списке пользователя")
+                                        navController.navigate(ROUTE_FILE_LIST)
+                                    }
                                 },
                                 onOpenTransfers = { navController.navigate(ROUTE_TRANSFERS) },
                                 onCopyFeedback = viewModel::emitToast,
@@ -531,6 +536,7 @@ private fun BeeDcAppRoot(viewModel: BeeDcViewModel) {
                                 },
                                 onAllowSelfSignedTlsChange = viewModel::updateAllowSelfSignedTls,
                                 onSoundEffectsChange = viewModel::updateSoundEffects,
+                                onDoNotDisturbChange = viewModel::updateDoNotDisturb,
                                 onSoundVolumeChange = viewModel::updateSoundVolume,
                                 onTestSound = viewModel::testSoundEffects,
                                 onChatFontSizeChange = viewModel::updateChatFontSize,

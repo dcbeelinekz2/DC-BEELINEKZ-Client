@@ -21,15 +21,25 @@ class PeerWire(
         while (true) {
             val b = input.read()
             if (b == -1) return null
-            if (b == delimiter.code) return ChatCharset.decode(buffer.toByteArray())
+            if (b == delimiter.code) {
+                val command = ChatCharset.decode(buffer.toByteArray())
+                trace("<", command)
+                return command
+            }
             if (buffer.size() >= MAX_COMMAND_BYTES) throw PeerException("Слишком длинная команда пира")
             buffer.write(b)
         }
     }
 
     fun send(command: String, charset: Charset = this.charset) {
+        trace(">", command)
         output.write((command + delimiter).toByteArray(charset))
         output.flush()
+    }
+
+    private fun trace(direction: String, command: String) {
+        // The key answering a lock is binary noise.
+        if (!command.startsWith("\$Key ")) Trace.log("C2C ${socket.port} $direction $command")
     }
 
     fun close() {
