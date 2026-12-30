@@ -3,7 +3,9 @@ package kz.beelinekz.beedc.protocol
 import java.io.BufferedInputStream
 import java.io.InputStream
 import java.io.OutputStream
+import kz.beelinekz.beedc.util.AppDebugLog
 import java.net.Socket
+import java.nio.charset.Charset
 import java.util.concurrent.Semaphore
 import kotlin.random.Random
 
@@ -13,7 +15,9 @@ data class PeerExpectation(
     val peerNick: String,
     val myNick: String,
     val myCid: String = "",
-    val token: String = ""
+    val token: String = "",
+    /** Hub encoding: peers look nicks up in it. */
+    val charset: Charset = Charsets.UTF_8
 )
 
 /** One queued file claimed by a connection. */
@@ -70,10 +74,16 @@ class PeerSession(
         }
     }
 
-    /** We connected to the peer after `$ConnectToMe` / `DCTM`. */
-    fun runOutgoing(socket: Socket, expectation: PeerExpectation, isAdc: Boolean) = run(socket) { wire ->
-        if (isAdc) adc(wire, expectation) else nmdc(wire, expectation)
-    }
+    /**
+     * A socket we opened ourselves. [speakFirst] is false only for the waiting
+     * side of a NAT traversal connection.
+     */
+    fun runOutgoing(socket: Socket, expectation: PeerExpectation, isAdc: Boolean, speakFirst: Boolean = true) =
+        run(socket) { wire ->
+            val outgoing = expectation.takeIf { speakFirst }
+            val preset = expectation.takeUnless { speakFirst }
+            if (isAdc) adc(wire, outgoing, preset) else nmdc(wire, outgoing, preset)
+        }
 
     private fun run(socket: Socket, block: (PeerWire) -> Unit) {
         socket.use {
@@ -86,8 +96,9 @@ class PeerSession(
 
     // ---- NMDC ------------------------------------------------------------
 
-    private fun nmdc(wire: PeerWire, outgoing: PeerExpectation?) {
-        var expectation = outgoing
+    private fun nmdc(wire: PeerWire, outgoing: PeerExpectation?, preset: PeerExpectation? = null) {
+        var expectation = outgoing ?: preset
+        expectation?.let { wire.charset = it.charset }
         var peerNick = outgoing?.peerNick.orEmpty()
         var peerLock: String? = null
         var peerSupportsTth = false
@@ -126,13 +137,14 @@ class PeerSession(
                     line.startsWith("\$MyNick ") -> {
                         peerNick = line.removePrefix("\$MyNick ").trim()
                         if (outgoing == null) {
-                            expectation = expectations(peerNick)
+                            expectation = preset ?: expectations(peerNick)
+                            expectation?.let { wire.charset = it.charset }
                             sendGreeting(expectation?.myNick ?: "BeeUser")
                         }
                     }
                     line.startsWith("\$Lock ") -> {
                         peerLock = line.removePrefix("\$Lock ").substringBefore(" Pk=")
-                        if (outgoing == null) sendChoice()
+                        sendChoice()
                     }
                     line.startsWith("\$Supports ") -> peerSupportsTth = line.contains("TTHF", ignoreCase = true) ||
                         line.contains("ADCGet", ignoreCase = true)
@@ -158,6 +170,7 @@ class PeerSession(
                 if (wantsDownload) nmdcUpload(wire)
             }
         } catch (e: Exception) {
+            AppDebugLog.warn("C2C", "$peerNick: ${describe(e)}")
             download?.fail(describe(e), (e as? PeerException)?.retryable ?: true)
         }
     }
@@ -211,22 +224,22 @@ class PeerSession(
 
     // ---- ADC -------------------------------------------------------------
 
-    private fun adc(wire: PeerWire, outgoing: PeerExpectation?) {
+    private fun adc(wire: PeerWire, outgoing: PeerExpectation?, preset: PeerExpectation? = null) {
         wire.delimiter = '\n'
         var expectation = outgoing
         var download: Download? = null
         try {
             if (outgoing != null) {
-                wire.send("CSUP ADBASE ADTIGR")
+                wire.send("CSUP ADBASE ADTIGR ADBZIP")
                 awaitAdc(wire, "CSUP")
                 wire.send("CINF ID${outgoing.myCid} TO${outgoing.token}")
                 awaitAdc(wire, "CINF")
             } else {
                 awaitAdc(wire, "CSUP")
-                wire.send("CSUP ADBASE ADTIGR")
+                wire.send("CSUP ADBASE ADTIGR ADBZIP")
                 val info = awaitAdc(wire, "CINF")
                 val token = info.split(' ').firstOrNull { it.startsWith("TO") }?.drop(2).orEmpty()
-                expectation = expectations(token)
+                expectation = preset ?: expectations(token)
                 if (expectation == null) {
                     wire.send("CSTA 240 Unknown\\stoken")
                     return
@@ -244,6 +257,7 @@ class PeerSession(
                 adcUpload(wire)
             }
         } catch (e: Exception) {
+            AppDebugLog.warn("C2C", "${expectation?.peerNick.orEmpty()}: ${describe(e)}")
             download?.fail(describe(e), (e as? PeerException)?.retryable ?: true)
         }
     }

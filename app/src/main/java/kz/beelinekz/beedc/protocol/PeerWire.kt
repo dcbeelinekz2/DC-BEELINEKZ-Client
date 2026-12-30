@@ -21,7 +21,7 @@ class PeerWire(
         while (true) {
             val b = input.read()
             if (b == -1) return null
-            if (b == delimiter.code) return AdcProtocol.decodeAutoBytes(buffer.toByteArray())
+            if (b == delimiter.code) return ChatCharset.decode(buffer.toByteArray())
             if (buffer.size() >= MAX_COMMAND_BYTES) throw PeerException("Слишком длинная команда пира")
             buffer.write(b)
         }

@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlin.random.Random
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -86,6 +87,49 @@ class PeerServer(
         }
     }
 
+    /**
+     * NAT traversal between two passive clients (TCP hole punching): both sides
+     * connect from the port their hub connection uses.
+     */
+    fun connectNat(
+        ip: String,
+        port: Int,
+        local: InetSocketAddress,
+        expectation: PeerExpectation,
+        isAdc: Boolean,
+        speakFirst: Boolean
+    ) {
+        if (port !in 1..65535 || ip.isBlank()) return
+        val placeholder = Socket()
+        handle(placeholder) {
+            val socket = punch(local, InetSocketAddress(ip, port))
+                ?: throw PeerException("Обход NAT не удался: $ip:$port")
+            run(socket, expectation, isAdc, speakFirst)
+        }
+    }
+
+    /** Runs the peer protocol over an already connected socket. */
+    fun run(socket: Socket, expectation: PeerExpectation, isAdc: Boolean, speakFirst: Boolean) =
+        session.runOutgoing(socket, expectation, isAdc, speakFirst)
+
+    /** The two SYNs have to cross, so retry often and at irregular intervals. */
+    private fun punch(local: InetSocketAddress, remote: InetSocketAddress): Socket? {
+        val deadline = System.currentTimeMillis() + NAT_WINDOW_MS
+        while (System.currentTimeMillis() < deadline) {
+            val socket = Socket()
+            try {
+                socket.reuseAddress = true
+                socket.bind(local)
+                socket.connect(remote, NAT_TIMEOUT_MS)
+                return socket
+            } catch (e: Exception) {
+                runCatching { socket.close() }
+                Thread.sleep(Random.nextLong(NAT_MIN_PAUSE_MS, NAT_MAX_PAUSE_MS))
+            }
+        }
+        return null
+    }
+
     private fun handle(socket: Socket, block: () -> Unit) {
         if (connections.incrementAndGet() > MAX_CONNECTIONS) {
             connections.decrementAndGet()
@@ -107,5 +151,9 @@ class PeerServer(
     private companion object {
         const val CONNECT_TIMEOUT_MS = 10_000
         const val MAX_CONNECTIONS = 32
+        const val NAT_WINDOW_MS = 15_000L
+        const val NAT_TIMEOUT_MS = 2_000
+        const val NAT_MIN_PAUSE_MS = 100L
+        const val NAT_MAX_PAUSE_MS = 500L
     }
 }

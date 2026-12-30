@@ -109,6 +109,8 @@ fun SettingsScreen(
     onDebugModeChange: (Boolean) -> Unit,
     onOpenDebugLog: () -> Unit,
     onCheckUpdates: (repo: String) -> Unit,
+    updateProgress: Int?,
+    onInstallUpdate: () -> Unit,
     onPickShareFolder: (android.net.Uri) -> Unit,
     onClearShareIndex: () -> Unit,
     onPreviewOwnShare: () -> Unit,
@@ -713,9 +715,18 @@ fun SettingsScreen(
                                         color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
                                 }
+                                if (updateCheckResult.apkDownloadUrl != null) {
+                                    Button(
+                                        onClick = onInstallUpdate,
+                                        enabled = updateProgress == null,
+                                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                                    ) {
+                                        Text(if (updateProgress == null) "Обновить" else "Загрузка… $updateProgress%")
+                                    }
+                                }
                                 OutlinedButton(
                                     onClick = {
-                                        val target = updateCheckResult.apkDownloadUrl ?: updateCheckResult.releaseUrl
+                                        val target = updateCheckResult.releaseUrl
                                         runCatching { uriHandler.openUri(target) }.onFailure { err ->
                                             AppDebugLog.error(
                                                 tag = "Update",
@@ -727,10 +738,7 @@ fun SettingsScreen(
                                     },
                                     modifier = Modifier.fillMaxWidth().height(48.dp)
                                 ) {
-                                    Text(
-                                        if (updateCheckResult.apkDownloadUrl != null) "Скачать APK"
-                                        else "Открыть релиз на GitHub"
-                                    )
+                                    Text("Открыть релиз на GitHub")
                                 }
                             }
                         }

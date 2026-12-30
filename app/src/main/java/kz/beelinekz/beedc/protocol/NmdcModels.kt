@@ -163,7 +163,11 @@ sealed interface NmdcEvent {
         val terms: List<String>
     ) : NmdcEvent
     data class RevConnectToMe(val remoteNick: String, val targetNick: String) : NmdcEvent
-    data class ConnectToMe(val targetNick: String, val ip: String, val port: Int) : NmdcEvent
+    data class ConnectToMe(
+val targetNick: String, val ip: String, val port: Int,
+        val natRole: String = "",
+        val senderNick: String = ""
+    ) : NmdcEvent
     data class StatusMessage(val text: String) : NmdcEvent
 }
 

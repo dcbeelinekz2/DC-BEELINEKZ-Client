@@ -14,7 +14,8 @@ sealed interface UpdateCheckResult {
         val latestTag: String,
         val notes: String,
         val releaseUrl: String,
-        val apkDownloadUrl: String?
+        val apkDownloadUrl: String?,
+        val sha256Url: String? = null
     ) : UpdateCheckResult
     data class NeedsRepo(val message: String) : UpdateCheckResult
     data class Error(val message: String) : UpdateCheckResult
@@ -106,18 +107,16 @@ object UpdateChecker {
                             ?: "https://github.com/$slug/releases"
 
                         var apkUrl: String? = null
+                        var shaUrl: String? = null
                         val assets = json.optJSONArray("assets")
                         if (assets != null) {
                             for (i in 0 until assets.length()) {
                                 val asset = assets.optJSONObject(i) ?: continue
                                 val name = asset.optString("name")
                                 val dl = asset.optString("browser_download_url").trim()
-                                if (name.endsWith(".apk", ignoreCase = true) &&
-                                    dl.startsWith("https://", ignoreCase = true)
-                                ) {
-                                    apkUrl = dl
-                                    break
-                                }
+                                if (!dl.startsWith("https://", ignoreCase = true)) continue
+                                if (name.endsWith(".apk", ignoreCase = true)) apkUrl = dl
+                                if (name.endsWith(".apk.sha256", ignoreCase = true)) shaUrl = dl
                             }
                         }
 
@@ -127,7 +126,8 @@ object UpdateChecker {
                                 latestTag = tag,
                                 notes = notes,
                                 releaseUrl = htmlUrl,
-                                apkDownloadUrl = apkUrl
+                                apkDownloadUrl = apkUrl,
+                                sha256Url = shaUrl
                             )
                         } else {
                             AppDebugLog.info("Update", "Установлена актуальная версия: $currentVersion (latest=$tag)")

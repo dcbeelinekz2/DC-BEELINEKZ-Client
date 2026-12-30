@@ -113,6 +113,9 @@ object AdcProtocol {
         if (mode == ConnectionMode.ACTIVE) {
             parts.add("I40.0.0.0")
             parts.add("SUTCP4")
+        } else {
+            parts.add("I40.0.0.0")
+            parts.add("SUNAT0")
         }
         return parts.joinToString(" ") + "\n"
     }
@@ -161,6 +164,9 @@ object AdcProtocol {
         return "DRCM $mySid $targetSid $C2C_PROTOCOL $token\n"
     }
 
+    fun buildNat(command: String, mySid: String, targetSid: String, port: Int, token: String): String =
+        "$command $mySid $targetSid $C2C_PROTOCOL $port $token\n"
+
     fun buildSearchResponse(
         mySid: String,
         targetSid: String,
@@ -198,6 +204,14 @@ object AdcProtocol {
             val fromSid: String,
             val proto: String,
             val token: String
+        ) : AdcEvent
+        data class Nat(
+            val fromSid: String,
+            val toSid: String,
+            val proto: String,
+            val port: Int,
+            val token: String,
+            val isReply: Boolean
         ) : AdcEvent
         data class Status(val severity: Int, val code: String, val message: String) : AdcEvent
         data class PasswordRequired(val salt: String) : AdcEvent
@@ -309,6 +323,17 @@ object AdcProtocol {
                         token = tokens[3]
                     )
                 } else null
+            }
+            "DNAT", "DRNT" -> {
+                if (tokens.size < 5) return null
+                AdcEvent.Nat(
+                    fromSid = tokens[0],
+                    toSid = tokens[1],
+                    proto = tokens[2],
+                    port = tokens[3].toIntOrNull() ?: return null,
+                    token = tokens[4],
+                    isReply = cmd == "DRNT"
+                )
             }
             "IGPA" -> tokens.firstOrNull()?.let { AdcEvent.PasswordRequired(it) }
             "ISTA", "BSTA", "DSTA" -> {
