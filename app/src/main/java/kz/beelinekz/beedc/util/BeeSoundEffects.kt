@@ -17,6 +17,10 @@ object BeeSoundEffects {
     @Volatile
     var enabled: Boolean = true
 
+    /** "Do not disturb" silences every sound. */
+    @Volatile
+    var muted: Boolean = false
+
     @Volatile
     var volumePercent: Int = 65
 
@@ -51,6 +55,7 @@ object BeeSoundEffects {
     }
 
     private fun playSequence(steps: List<Pair<Int, Int>>, relativeFactor: Float) {
+        if (muted) return
         val volume = (volumePercent.coerceIn(15, 100) * relativeFactor).toInt().coerceIn(10, 100)
         scope.launch {
             var toneGen: ToneGenerator? = null

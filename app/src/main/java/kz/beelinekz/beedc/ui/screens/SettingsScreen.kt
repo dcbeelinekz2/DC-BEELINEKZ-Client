@@ -98,6 +98,7 @@ fun SettingsScreen(
     onBackgroundServiceChange: (Boolean) -> Unit,
     onAllowSelfSignedTlsChange: (Boolean) -> Unit,
     onSoundEffectsChange: (Boolean) -> Unit,
+    onDoNotDisturbChange: (Boolean) -> Unit,
     onSoundVolumeChange: (Int) -> Unit,
     onTestSound: () -> Unit,
     onChatFontSizeChange: (Int) -> Unit,
@@ -566,6 +567,12 @@ fun SettingsScreen(
             }
 
             SettingsCard(title = "Звук и режим отладки") {
+                ToggleRow(
+                    title = "Не беспокоить",
+                    subtitle = "Без звуков и уведомлений о сообщениях и упоминаниях",
+                    checked = settings.doNotDisturb,
+                    onCheckedChange = onDoNotDisturbChange
+                )
                 ToggleRow(
                     title = "Звуковые сигналы",
                     subtitle = "Короткий звук при входе на хаб, открытии шары и ЛС/упоминаниях в чате",

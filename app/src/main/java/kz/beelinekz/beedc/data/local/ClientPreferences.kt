@@ -43,6 +43,7 @@ data class ClientSettings(
     val fakeShareFileCount: Int = 120,
     val fakeShareFolderName: String = "KZ_Archive",
     val soundEffectsEnabled: Boolean = true,
+    val doNotDisturb: Boolean = false,
     val soundVolumePercent: Int = 65,
     val debugModeEnabled: Boolean = false,
     val updateRepo: String = DEFAULT_UPDATE_REPO,
@@ -83,6 +84,7 @@ class ClientPreferences(private val context: Context) {
         val FAKE_SHARE_GB = longPreferencesKey("fake_share_gb")
         val FAKE_SHARE_COUNT = intPreferencesKey("fake_share_count")
         val FAKE_SHARE_FOLDER = stringPreferencesKey("fake_share_folder")
+        val DO_NOT_DISTURB = booleanPreferencesKey("do_not_disturb")
         val SOUND_EFFECTS = booleanPreferencesKey("sound_effects_enabled")
         val SOUND_VOLUME = intPreferencesKey("sound_volume_percent")
         val DEBUG_MODE = booleanPreferencesKey("debug_mode_enabled")
@@ -129,6 +131,7 @@ class ClientPreferences(private val context: Context) {
             fakeShareFileCount = prefs[Keys.FAKE_SHARE_COUNT] ?: 120,
             fakeShareFolderName = prefs[Keys.FAKE_SHARE_FOLDER]?.ifBlank { "KZ_Archive" } ?: "KZ_Archive",
             soundEffectsEnabled = prefs[Keys.SOUND_EFFECTS] ?: true,
+            doNotDisturb = prefs[Keys.DO_NOT_DISTURB] ?: false,
             soundVolumePercent = (prefs[Keys.SOUND_VOLUME] ?: 65).coerceIn(15, 100),
             debugModeEnabled = prefs[Keys.DEBUG_MODE] ?: false,
             updateRepo = prefs[Keys.UPDATE_REPO]?.ifBlank { null } ?: DEFAULT_UPDATE_REPO,
@@ -190,6 +193,7 @@ class ClientPreferences(private val context: Context) {
             prefs[Keys.FAKE_SHARE_COUNT] = next.fakeShareFileCount.coerceIn(0, 5_000)
             prefs[Keys.FAKE_SHARE_FOLDER] = next.fakeShareFolderName.ifBlank { "KZ_Archive" }
             prefs[Keys.SOUND_EFFECTS] = next.soundEffectsEnabled
+            prefs[Keys.DO_NOT_DISTURB] = next.doNotDisturb
             prefs[Keys.SOUND_VOLUME] = next.soundVolumePercent.coerceIn(15, 100)
             prefs[Keys.DEBUG_MODE] = next.debugModeEnabled
             prefs[Keys.UPDATE_REPO] = next.updateRepo.trim()

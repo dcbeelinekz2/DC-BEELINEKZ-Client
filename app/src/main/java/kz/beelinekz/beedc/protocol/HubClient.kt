@@ -425,7 +425,8 @@ class HubClient(
                 query = trimmed,
                 fileType = fileType,
                 minSizeBytes = minBytes,
-                mode = cfg.connectionMode,
+                // Active results arrive over UDP, which we do not receive; ask for them through the hub.
+                mode = ConnectionMode.PASSIVE,
                 myNick = cfg.nick,
                 activeIp = cfg.activeIp,
                 activePort = cfg.activePort
@@ -1005,6 +1006,7 @@ class HubClient(
                 }
             }
             is NmdcEvent.RevConnectToMe -> {
+                Trace.log("HUB < RevConnectToMe ${event.remoteNick}")
                 appendLog(LogDirection.INFO, "Peer ${event.remoteNick} requested reverse connect")
                 val ip = resolveActiveIp(config)
                 if (ip.isBlank()) return sentMyInfo
@@ -1018,6 +1020,7 @@ class HubClient(
                 }
             }
             is NmdcEvent.ConnectToMe -> {
+                Trace.log("HUB < ConnectToMe ${event.ip}:${event.port}${event.natRole} ${event.senderNick}")
                 appendLog(LogDirection.INFO, "ConnectToMe -> ${event.ip}:${event.port}${event.natRole}")
                 if (event.natRole.isEmpty()) {
                     onConnectToMe(event.ip, event.port, expectation(config, event.senderNick), false)
@@ -1073,6 +1076,10 @@ class HubClient(
 
     private fun sendRaw(command: String, charset: Charset = activeCharset) {
         val out = outputStream ?: return
+        if (command.startsWith("\$ConnectToMe") || command.startsWith("\$RevConnectToMe") ||
+            command.startsWith("\$Search") || command.startsWith("BSCH") ||
+            command.startsWith("DCTM") || command.startsWith("DRCM") || command.startsWith("DNAT") || command.startsWith("DRNT")
+        ) Trace.log("HUB > ${command.trim()}")
         try {
             val bytes = ChatCharset.encode(command, charset)
             synchronized(sendLock) {

@@ -6,7 +6,7 @@ object NmdcProtocol {
     const val DEFAULT_HUB_PORT = 411
     const val CLIENT_VERSION = "1,0091"
     const val CLIENT_NAME = "BeeDC"
-    const val CLIENT_VERSION_TAG = "2.1"
+    const val CLIENT_VERSION_TAG = "2.2"
 
     private val idGenerator = AtomicLong(1L)
     private val escapedBytes = setOf(0, 5, 36, 96, 124, 126)

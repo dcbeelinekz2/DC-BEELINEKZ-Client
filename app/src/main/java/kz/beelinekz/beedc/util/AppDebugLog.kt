@@ -2,6 +2,7 @@ package kz.beelinekz.beedc.util
 
 import android.content.Context
 import android.os.Build
+import kz.beelinekz.beedc.protocol.Trace
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,6 +47,8 @@ data class DebugLogEntry(
  */
 object AppDebugLog {
     private const val MAX_ENTRIES = 400
+    // Share sheets reject very large texts.
+    private const val MAX_TRACE_CHARS = 60_000
     private const val MAX_CAUSE_DEPTH = 5
     private const val MAX_STACK_CHARS = 4000
     private const val CRASH_FILE_NAME = "last_crash.txt"
@@ -68,6 +71,9 @@ object AppDebugLog {
     @Volatile
     var isDebugEnabled: Boolean = false
 
+    @Volatile
+    private var trace: TraceFile? = null
+
     /**
      * Configures persistent crash capture and runtime environment metadata for diagnostic reports.
      */
@@ -81,6 +87,10 @@ object AppDebugLog {
         runtimeSnapshotProvider = snapshotProvider
         val file = File(context.applicationContext.filesDir, CRASH_FILE_NAME)
         crashFile = file
+        val traceFile = TraceFile(File(context.applicationContext.filesDir, "trace.log"))
+        trace = traceFile
+        Trace.sink = traceFile::append
+        Trace.log("--- BeeDC $appVersionLabel запущен ---")
         restorePreviousCrashIfAny(file)
     }
 
@@ -165,6 +175,7 @@ object AppDebugLog {
 
     fun clear() {
         _entries.value = emptyList()
+        trace?.clear()
         runCatching { crashFile?.delete() }
     }
 
@@ -219,6 +230,10 @@ object AppDebugLog {
             }
             appendLine("Counts: errors/crashes=$totalErrors, warnings=$totalWarns, total=${all.size}, exported=${selected.size}, errorsOnly=$errorsOnly")
             appendLine()
+            trace?.read()?.takeLast(MAX_TRACE_CHARS)?.takeIf { it.isNotBlank() }?.let {
+                appendLine("--- Trace ---")
+                appendLine(it)
+            }
 
             if (selected.isEmpty()) {
                 appendLine(if (errorsOnly) "No errors or crashes recorded." else "BeeDC Debug Log is empty.")
@@ -286,6 +301,7 @@ object AppDebugLog {
     ) {
         val now = System.currentTimeMillis()
         val normalizedMsg = message.trim()
+        if (level != DebugLevel.INFO) Trace.log("${level.name} [$tag] $normalizedMsg")
         val fp = "${level.name}|$tag|${exceptionClass.orEmpty()}|${normalizedMsg.take(180)}"
         val threadName = Thread.currentThread().name
 
